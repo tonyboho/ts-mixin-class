@@ -959,6 +959,61 @@ instance type) has its own rules:
    `tsserver-construction-config-alias.t.ts`, and the cross-file "imported mixin … including its
    initialize override" test.
 
+11. **Construction opt-in is ONE rule for consumers and mixins: the class reaches the package
+   `Base` through its own `extends` chain OR through a mixin it applies.** A `@mixin` WITHOUT its
+   own `extends` (`@mixin() class B implements A`, `A extends Base`) is a consumer of its
+   dependencies for this purpose. `inheritedConstructionBase` (`implicit-required-base.ts`, which
+   also hosts the consumer's implicit-base helpers) computes, once per mixin and for BOTH planes
+   (the orchestrator `expandMixinClass` passes it into the source-view expander), the base the
+   dependencies require plus `requiresPackageBase` (an imported dependency whose registry entry
+   names the package `Base`). Every construction gate on the mixin path reads
+   `requiredBase ?? inherited.implicitRequiredBase` — the emit `.new` cast member
+   (`createMixinConstructionNewType`), the source-view `static new` members
+   (`createConstructionMembers`), the brand, the `initialize` protocol member, and the config's
+   base layer. Load-bearing details:
+   - **The implicit base node is ANALYSIS-ONLY on the mixin path.** A consumer splices its
+     implicit base into the generated heritage, so its helpers register the cross-file alias
+     import (`Mixin$requiredBase`). A mixin's runtime base is supplied by whoever applies it and
+     its instance type already flows through the dependencies' interfaces, so nothing references
+     the alias — `registerImport: false` keeps the lookup pure, or an unused generated import
+     fails the build under `noUnusedLocals` (the cross-file pin compiles with it on).
+   - **Resolve like a consumer, not through the mixin's own ref.** The mixin's diagnostics/plan
+     resolution (`resolveDirectRefs([{ ref: own, heritage: undefined }])`) keeps its type
+     parameters SYMBOLIC — they carry no node, so `instantiateBase` cannot spell a generic base
+     threaded through a dependency (`implements Stored<V>`, `Stored<T> extends Model<T>` →
+     `Model<V>`) and the gate silently failed for generic chains. `inheritedConstructionBase`
+     resolves the DIRECT dependency refs with their use-site heritage, exactly what a consumer
+     with the same `implements` list does; the arguments are the mixin's own heritage nodes, in
+     scope wherever its config alias is.
+   - **A dependency's typed `new` must not constrain the mixin's own factory** (the mixin twin of
+     invariant #3). With an explicit base the source-view navigable fast path already uses the
+     consumer's `Omit<…, "prototype" | "new">` bags. Without one, the `$base` pair path carries
+     the dependency statics verbatim, and there is no base head to resolve `super.new` from — so
+     `createSourceViewMixinMetadataBase` omits `new` from the dependency bags and adds the
+     permissive `{ "new"(props?: any): unknown }` stand-in (`permissiveStaticNewType`; the
+     generated implementation overload and a user factory both forward through `super.new`). The
+     unreplaced form is a guaranteed TS2417 for a REQUIRED own key over an EMPTY dependency (the
+     exact-empty idiom, §7.25) and for any user-owned `static new`. Emit needs it only for a
+     user-owned `static new` (the generated `.new` lives in the value cast, whose
+     `ConstructionMixinClassValue` already drops the inherited one): the factory's `base`
+     parameter then omits `new` from the DEPENDENCY bags (`replaceDependencyStaticNew`), keeps the
+     required base's, and adds the stand-in only when there is no required base.
+   - The `.d.ts` marker is unchanged: a transitive mixin still publishes a bare
+     `RuntimeMixinClass` (no base argument) — downstream consumers and second-generation mixins
+     reach `Base` through the linearized dependency, whose own entry carries it.
+   - Shared limit with the consumer path: an IMPORTED dependency's non-package required base is
+     resolved through the dependency's own module (TODO.md, "required base is resolved only
+     through the MIXIN's own module").
+   - *Superseded (kept for context):* the mixin path used to gate construction on the mixin's own
+     `extends` clause alone (`const requiredBase = declaredRequiredBase`), so a transitive mixin
+     generated no `.new` and `B.new` resolved to the consumed mixin's factory. Every
+     construction-mixin test with dependencies repeated `extends Base` next to `implements`, which
+     is why the gap survived; the pre-existing emit TS2417 on a user `static new` over a
+     construction dependency (explicit form) hid behind the same habit.
+   Guards: `construction-mixin-transitive-base.t.ts`, the `.d.ts` test in
+   `source-transform-cross-file-construction.t.ts`, and the
+   `fixture-suite/src/construction-mixin-transitive-base.t.ts` corpus entry (stress planes).
+
 ## Emit-path diagnostic remapping
 
 The emit path **reprints** the value-cast tree to text and reparses it. This is mandatory — only

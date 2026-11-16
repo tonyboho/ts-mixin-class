@@ -38,6 +38,8 @@ import {
     positionConstructionConfigAlias
 } from "./construction-config.js"
 import { isConstructionBaseOptIn } from "./construction-chain.js"
+import { brandedConstructSignatureType, permissiveStaticNewType } from "./construction-brand.js"
+import type { InheritedConstructionBase } from "./implicit-required-base.js"
 import { buildImportedNameMap } from "./import-map.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
 import { userClassDecorators } from "./decorators.js"
@@ -80,7 +82,11 @@ export function expandSourceViewMixinClass(
     declaration: ts.ClassDeclaration,
     context: FileMixinContext,
     options: TransformOptions,
-    heritageWellTyped: boolean
+    heritageWellTyped: boolean,
+    // The construction opt-in a mixin WITHOUT its own `extends` inherits from the mixins
+    // it applies (undefined when it declares its own base) — computed once by the
+    // orchestrator so both planes agree.
+    inheritedBase: InheritedConstructionBase | undefined
 ): ts.Statement[] {
     const factory = tsInstance.factory
 
@@ -145,9 +151,11 @@ export function expandSourceViewMixinClass(
     )
     const dependencyRefs     = localMixinRefs(tsInstance, context, dependencyHeritage)
     const facts              = getSourceFileFacts(tsInstance, sourceFile, options)
-    const baseImportMap      = context.crossFile === undefined
-        ? undefined
-        : buildImportedNameMap(tsInstance, sourceFile, context.crossFile.resolveModuleFileName, facts)
+    const baseImportMap      = inheritedBase !== undefined
+        ? inheritedBase.baseImportMap
+        : context.crossFile === undefined
+            ? undefined
+            : buildImportedNameMap(tsInstance, sourceFile, context.crossFile.resolveModuleFileName, facts)
 
     // A construction-base mixin applying (implementing) other mixins generates
     // `interface __X$base extends Base, Dep, …`. If a dependency overrides `initialize`
@@ -168,10 +176,12 @@ export function expandSourceViewMixinClass(
     // shifts the position-preserved constructor body and breaks navigation. So source view leaves
     // the with-constructor case unbranded (its `super()` stays valid); the EMIT plane still bans it
     // through the value cast, so a build (`tsc`) catches the stray `new` regardless.
-    const isConstructionMixin = isConstructionBaseOptIn(
+    // The opt-in is the mixin's own `extends` chain OR — with no `extends` of its own —
+    // the base its applied mixins require (`inheritedBase`), the same rule as a consumer.
+    const isConstructionMixin = inheritedBase?.requiresPackageBase === true || isConstructionBaseOptIn(
         tsInstance,
         sourceFile,
-        requiredBase,
+        requiredBase ?? inheritedBase?.implicitRequiredBase,
         options,
         facts,
         new Set(),
@@ -199,13 +209,13 @@ export function expandSourceViewMixinClass(
         sourceFile,
         declaration,
         requiredBase,
-        undefined,
+        inheritedBase?.implicitRequiredBase,
         constructionDependencyRefs(context, dependencyRefs),
         options,
         generatedTextRange(sourceFile, declaration.members.end),
         context.crossFile,
         baseImportMap,
-        false,
+        inheritedBase?.requiresPackageBase === true,
         context.nativeDiagnostics,
         context.usedFactoryImports
     )
@@ -299,7 +309,15 @@ export function expandSourceViewMixinClass(
             baseName,
             baseTypeParameters(),
             [ factory.createHeritageClause(tsInstance.SyntaxKind.ExtendsKeyword, [
-                createSourceViewMixinMetadataBase(tsInstance, declaration, requiredBase, dependencyRefs, brandConstructionBase, construction.dropInheritedStaticNew)
+                createSourceViewMixinMetadataBase(
+                    tsInstance,
+                    declaration,
+                    requiredBase,
+                    dependencyRefs,
+                    brandConstructionBase,
+                    construction.dropInheritedStaticNew,
+                    isConstructionMixin && requiredBase === undefined
+                )
             ]) ],
             []
         ),
@@ -333,7 +351,14 @@ function createSourceViewMixinMetadataBase(
     requiredBase: ts.ExpressionWithTypeArguments | undefined,
     dependencyRefs: ResolvedMixinRef[],
     isConstructionMixin = false,
-    dropInheritedStaticNew = false
+    dropInheritedStaticNew = false,
+    // A construction mixin WITHOUT its own `extends` (it reaches `Base` through a mixin it
+    // applies): there is no base statics head, so the only inherited `static new` would be
+    // a DEPENDENCY's — typed with the dependency's own config. Like a consumer (which omits
+    // `new` from every applied mixin's statics — Construction invariant #3), the mixin drops
+    // it and takes the permissive stand-in: the dependency's exact-empty or narrower `new`
+    // would otherwise TS2417 against the mixin's own (generated or user-written) factory.
+    replaceInheritedStaticNew = false
 ): ts.ExpressionWithTypeArguments {
     const factory = tsInstance.factory
 
@@ -343,11 +368,28 @@ function createSourceViewMixinMetadataBase(
     const construction = isConstructionMixin && declaration.name !== undefined
         ? { consumerName: declaration.name.text, branded: true, omitInheritedStaticNew: dropInheritedStaticNew }
         : undefined
-    const headType     = requiredBase === undefined
-        ? factory.createTypeReferenceNode(anyConstructorLocalName, undefined)
+    // Without an explicit base there is no statics head to brand — the poisoned construct
+    // stands alone. The instance type flows through the `$base` interface, so the construct
+    // returns a plain `object`.
+    const headType = requiredBase === undefined
+        ? construction === undefined
+            ? factory.createTypeReferenceNode(anyConstructorLocalName, undefined)
+            : brandedConstructSignatureType(
+                tsInstance,
+                construction.consumerName,
+                factory.createKeywordTypeNode(tsInstance.SyntaxKind.ObjectKeyword)
+            )
         : createSourceViewConsumerBaseHeadType(tsInstance, requiredBase, undefined, undefined, construction)
-    const castType     = factory.createIntersectionTypeNode([
+    // Built FRESH per use site — a type node cannot appear in two tree positions.
+    const omittedDependencyStatics = (): ts.TypeNode => replaceInheritedStaticNew
+        ? factory.createUnionTypeNode([
+            factory.createLiteralTypeNode(factory.createStringLiteral("mix")),
+            factory.createLiteralTypeNode(factory.createStringLiteral("new"))
+        ])
+        : factory.createLiteralTypeNode(factory.createStringLiteral("mix"))
+    const castType                 = factory.createIntersectionTypeNode([
         headType,
+        ...(replaceInheritedStaticNew ? [ permissiveStaticNewType(tsInstance) ] : []),
         ...dependencyRefs
             .filter((ref) => ref.localValueName !== undefined)
             .map((ref) => {
@@ -361,7 +403,7 @@ function createSourceViewMixinMetadataBase(
                     factory.createTypeReferenceNode(classStaticsLocalName, [
                         factory.createTypeQueryNode(dottedNameToEntityName(tsInstance, ref.localValueName as string))
                     ]),
-                    factory.createLiteralTypeNode(factory.createStringLiteral("mix"))
+                    omittedDependencyStatics()
                 ])
             }),
         createRuntimeMixinClassType(tsInstance, declaration)

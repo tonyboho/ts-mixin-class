@@ -81,22 +81,7 @@ export function constructionHeadType(
                         factory.createLiteralTypeNode(factory.createStringLiteral("new"))
                     ])
                 ]),
-                factory.createTypeLiteralNode([
-                    factory.createMethodSignature(
-                        undefined,
-                        factory.createStringLiteral("new"),
-                        undefined,
-                        undefined,
-                        [ factory.createParameterDeclaration(
-                            undefined,
-                            undefined,
-                            "props",
-                            factory.createToken(tsInstance.SyntaxKind.QuestionToken),
-                            factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-                        ) ],
-                        factory.createKeywordTypeNode(tsInstance.SyntaxKind.UnknownKeyword)
-                    )
-                ])
+                permissiveStaticNewType(tsInstance)
             ]
             : [
                 factory.createTypeReferenceNode("Omit", [
@@ -104,6 +89,33 @@ export function constructionHeadType(
                     factory.createLiteralTypeNode(factory.createStringLiteral("prototype"))
                 ])
             ])
+    ])
+}
+
+// `{ "new"(props?: any): unknown }` — the stand-in for an inherited `static new` that
+// must not constrain the class's own one. Bivariance-compatible with ANY own `new`
+// (the generated typed overloads or a user-written factory), while a `super.new(props)`
+// forward — the generated implementation overload's body, or a user factory delegating
+// up — still resolves. Its shape matches the package `Base.new` a consumer's own head
+// resolves `super.new` to (untyped props), so nothing is lost against the consumer path.
+export function permissiveStaticNewType(tsInstance: TypeScript): ts.TypeNode {
+    const factory = tsInstance.factory
+
+    return factory.createTypeLiteralNode([
+        factory.createMethodSignature(
+            undefined,
+            factory.createStringLiteral("new"),
+            undefined,
+            undefined,
+            [ factory.createParameterDeclaration(
+                undefined,
+                undefined,
+                "props",
+                factory.createToken(tsInstance.SyntaxKind.QuestionToken),
+                factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
+            ) ],
+            factory.createKeywordTypeNode(tsInstance.SyntaxKind.UnknownKeyword)
+        )
     ])
 }
 

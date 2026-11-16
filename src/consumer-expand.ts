@@ -30,13 +30,14 @@ import {
 import {
     isConstructionBaseOptIn
 } from "./construction-chain.js"
-import { buildImportedNameMap } from "./import-map.js"
+import {
+    consumerBaseImportMap,
+    firstRequiredBaseType,
+    instantiatedRequiredBaseTypeOfRef
+} from "./implicit-required-base.js"
 import {
     cloneExpressionWithTypeArguments,
-    MixinTransformError,
-    substituteTypeParameterReferences,
-    typeNodeReferencesTypeParameters,
-    useSiteTypeParameterSubstitutions
+    MixinTransformError
 } from "./expand-util.js"
 import { deriveLinearizationPlan, linearizeDependencies } from "./linearization.js"
 import {
@@ -44,10 +45,9 @@ import {
     localMixinRefs
 } from "./mixin-refs.js"
 import { reduceTransitiveMixinHeritageTypes } from "./transitive-heritage-workaround.js"
-import { getSourceFileFacts, type SourceFileFacts } from "./source-file-facts.js"
+import { getSourceFileFacts } from "./source-file-facts.js"
 import { createInstanceCollisionStatements, createStaticCollisionValidations } from "./static-collisions.js"
 import {
-    type ImportMap,
     nativeDiagnosticOn,
     DependencyLinearizationError,
     mixinDiagnosticCode,
@@ -56,10 +56,8 @@ import {
     type TransformOptions
 } from "./model.js"
 import { consumerBaseSuffix, consumerEmptyBaseSuffix, emptyLocalName, generatedName } from "./naming.js"
-import { extendsClause, requiredBaseType } from "./heritage.js"
+import { extendsClause } from "./heritage.js"
 import { generatedTextRange, preserveGeneratedDeclarationRange, preserveSourceViewGeneratedClassLikeRange, preserveTextRange } from "./text-range.js"
-import type { RequiredBaseInstantiation } from "./required-base-plan.js"
-import { deepCloneNode } from "./util.js"
 import type { TypeScript } from "./util.js"
 
 type ConsumerExpansionContext = {
@@ -888,169 +886,4 @@ function createConsumerEmptyBaseClass(
             ]) ],
         []
     )
-}
-
-// The selected constraint's base as an heritage node for THIS file: the existing
-// clone/alias path when `instantiation` is `raw`, the use-site-instantiated argument
-// list otherwise, and NOTHING when the constraint is inexpressible here — dropping the
-// type-level base beats leaking a foreign type parameter (the members still flow through
-// each mixin's own generated interface; the plan/runtime side is untouched).
-function instantiatedRequiredBaseTypeOfRef(
-    tsInstance: TypeScript,
-    context: FileMixinContext,
-    ref: ResolvedMixinRef,
-    allowImportedBase: boolean,
-    instantiation: RequiredBaseInstantiation | undefined
-): ts.ExpressionWithTypeArguments | undefined {
-    if (instantiation === undefined) {
-        return undefined
-    }
-
-    const requiredBase = requiredBaseTypeOfRef(tsInstance, context, ref, allowImportedBase)
-
-    if (requiredBase === undefined || instantiation.raw) {
-        return requiredBase
-    }
-
-    return tsInstance.factory.createExpressionWithTypeArguments(
-        deepCloneNode(tsInstance, requiredBase.expression),
-        instantiation.typeArguments
-    )
-}
-
-function firstRequiredBaseType(
-    tsInstance: TypeScript,
-    context: FileMixinContext,
-    mixinRefs: ResolvedMixinRef[],
-    directHeritageByRef?: ReadonlyMap<ResolvedMixinRef, ts.ExpressionWithTypeArguments>
-): ts.ExpressionWithTypeArguments | undefined {
-    for (const ref of mixinRefs) {
-        const requiredBase = requiredBaseTypeOfRef(tsInstance, context, ref)
-
-        if (requiredBase === undefined) {
-            continue
-        }
-
-        // A generic mixin's declared base references ITS OWN type parameters, which do
-        // not exist in the consumer's scope — cloned as-is it fails with TS2304 (local
-        // declaration) or TS2314 (a bare generic cross-file alias) on a generated line.
-        // Instantiate from the direct use site when the arguments are spelled out;
-        // otherwise skip the ref — the runtime scan owns the base anyway (this fallback
-        // only runs without a selected plan).
-        if (ref.declaration === undefined) {
-            const instantiation = context.crossFile?.requiredBases.importedBaseInstantiation(
-                ref.key,
-                directHeritageByRef?.get(ref)
-            ) ?? { raw: true as const }
-
-            if (instantiation === undefined) {
-                continue
-            }
-
-            return instantiation.raw
-                ? requiredBase
-                : tsInstance.factory.createExpressionWithTypeArguments(
-                    deepCloneNode(tsInstance, requiredBase.expression),
-                    instantiation.typeArguments
-                )
-        }
-
-        const ownParameterNames = new Set(
-            (ref.declaration.typeParameters ?? []).map((parameter) => parameter.name.text)
-        )
-
-        if (ownParameterNames.size === 0 ||
-            !typeNodeReferencesTypeParameters(tsInstance, requiredBase, ownParameterNames)
-        ) {
-            return requiredBase
-        }
-
-        const substitutions = useSiteTypeParameterSubstitutions(ref.declaration, directHeritageByRef?.get(ref))
-
-        if (substitutions === undefined) {
-            continue
-        }
-
-        return tsInstance.factory.createExpressionWithTypeArguments(
-            deepCloneNode(tsInstance, requiredBase.expression),
-            requiredBase.typeArguments?.map((argument) =>
-                substituteTypeParameterReferences(tsInstance, deepCloneNode(tsInstance, argument), substitutions))
-        )
-    }
-
-    return undefined
-}
-
-function requiredBaseTypeOfRef(
-    tsInstance: TypeScript,
-    context: FileMixinContext,
-    ref: ResolvedMixinRef | undefined,
-    allowImportedBase = true
-): ts.ExpressionWithTypeArguments | undefined {
-    if (ref === undefined) {
-        return undefined
-    }
-
-    if (ref.declaration !== undefined) {
-        return requiredBaseType(tsInstance, ref.declaration)
-    }
-
-    if (!allowImportedBase || ref.requiredBase === undefined) {
-        return undefined
-    }
-
-    if (ref.requiredBase.import !== undefined) {
-        context.usedFactoryImports.set(
-            `${ref.requiredBase.import.specifier}:${ref.requiredBase.import.localName}`,
-            ref.requiredBase.import
-        )
-    }
-
-    return tsInstance.factory.createExpressionWithTypeArguments(
-        tsInstance.factory.createIdentifier(ref.requiredBase.localName),
-        undefined
-    )
-}
-
-// Base import map for the consumer, augmented with the generated aliases of any
-// cross-file required bases (e.g. `Mixin$requiredBase`). The implicit required
-// base produced by `firstRequiredBaseType` uses that alias as its identifier, so
-// mapping it back to the imported class lets construction-base resolution reach
-// the cross-file registry entry.
-function consumerBaseImportMap(
-    tsInstance: TypeScript,
-    sourceFile: ts.SourceFile,
-    context: FileMixinContext,
-    mixinRefs: ResolvedMixinRef[],
-    facts: SourceFileFacts
-): ImportMap | undefined {
-    const crossFile = context.crossFile
-
-    if (crossFile === undefined) {
-        return undefined
-    }
-
-    const baseImportMap = buildImportedNameMap(tsInstance, sourceFile, crossFile.resolveModuleFileName, facts)
-
-    for (const ref of mixinRefs) {
-        const requiredBase = ref.requiredBase
-
-        if (requiredBase?.import === undefined) {
-            continue
-        }
-
-        const resolvedFileName = crossFile.resolveModuleFileName(requiredBase.import.specifier, sourceFile.fileName)
-
-        if (resolvedFileName === undefined) {
-            continue
-        }
-
-        baseImportMap.set(requiredBase.localName, {
-            resolvedFileName,
-            importedName : requiredBase.import.importedName,
-            typeOnly     : false
-        })
-    }
-
-    return baseImportMap
 }

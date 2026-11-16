@@ -42,6 +42,7 @@ import {
     positionConstructionConfigAlias
 } from "./construction-config.js"
 import { isConstructionBaseOptIn } from "./construction-chain.js"
+import { inheritedConstructionBase } from "./implicit-required-base.js"
 import { buildImportedNameMap } from "./import-map.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
 import { cloneNode, hasModifier } from "./util.js"
@@ -227,6 +228,21 @@ export function expandMixinClass(
         )
     }
 
+    // A mixin WITHOUT its own `extends` inherits its construction opt-in from the mixins it
+    // applies — "extends `Base` directly or transitively, via a consumed mixin" is one rule
+    // for consumers and mixins alike. Both planes read the same answer.
+    const facts         = getSourceFileFacts(tsInstance, sourceFile, options)
+    const inheritedBase = declaredRequiredBase !== undefined
+        ? undefined
+        : inheritedConstructionBase(
+            tsInstance,
+            sourceFile,
+            context,
+            dependencyHeritage,
+            dependencyRefs,
+            facts
+        )
+
     if (options.sourceView) {
         return [
             ...expandSourceViewMixinClass(
@@ -238,7 +254,8 @@ export function expandMixinClass(
                 // The navigable fast path is for well-typed heritage only; a mixin
                 // extending another mixin or carrying a dependency-linearization
                 // conflict keeps the `$base` pair (broken code, diagnosed above).
-                mixinBaseDiagnostic === undefined && linearizationConflict === undefined
+                mixinBaseDiagnostic === undefined && linearizationConflict === undefined,
+                inheritedBase
             )
         ]
     }
@@ -275,13 +292,14 @@ export function expandMixinClass(
                 ? undefined
                 : 0
 
-    // A mixin that extends the package `Base` is construction-enabled. Generic
-    // mixins keep the inline value form and are handled separately, so the
-    // construction `new` is only added for the non-generic alias form.
-    const facts         = getSourceFileFacts(tsInstance, sourceFile, options)
-    const baseImportMap = context.crossFile === undefined
-        ? undefined
-        : buildImportedNameMap(tsInstance, sourceFile, context.crossFile.resolveModuleFileName, facts)
+    // A mixin that reaches the package `Base` — through its own `extends`, or through a
+    // mixin it applies (`inheritedBase`) — is construction-enabled. The generic and
+    // non-generic value-cast forms both carry the generated `.new` (see below).
+    const baseImportMap = inheritedBase !== undefined
+        ? inheritedBase.baseImportMap
+        : context.crossFile === undefined
+            ? undefined
+            : buildImportedNameMap(tsInstance, sourceFile, context.crossFile.resolveModuleFileName, facts)
 
     // A construction-base mixin that applies (implements) other mixins generates
     // `interface <Mixin> extends Base, Dep, …`. When a dependency overrides `initialize`
@@ -289,18 +307,19 @@ export function expandMixinClass(
     // does not declare its own `initialize` override (which would itself resolve it), inject
     // the `Base.initialize` protocol member so the merge succeeds - mirroring the consumer
     // `$base` interface. (See consumer-expand for the same fix.)
+    const isConstructionMixin     = inheritedBase?.requiresPackageBase === true || isConstructionBaseOptIn(
+        tsInstance,
+        sourceFile,
+        requiredBase ?? inheritedBase?.implicitRequiredBase,
+        options,
+        facts,
+        new Set(),
+        context.crossFile,
+        baseImportMap
+    )
     const needsProtocolInitialize = dependencyRefs.length > 0 &&
         !declaresInstanceInitialize(tsInstance, declaration) &&
-        isConstructionBaseOptIn(
-            tsInstance,
-            sourceFile,
-            requiredBase,
-            options,
-            facts,
-            new Set(),
-            context.crossFile,
-            baseImportMap
-        )
+        isConstructionMixin
     const interfaceMembers        = needsProtocolInitialize
         ? factory.createNodeArray([
             ...buildInterfaceMembers(tsInstance, sourceFile, declaration),
@@ -316,11 +335,13 @@ export function expandMixinClass(
         sourceFile,
         declaration,
         requiredBase,
+        inheritedBase?.implicitRequiredBase,
         constructionDependencyRefs(context, dependencyRefs),
         options,
         facts,
         context.crossFile,
         baseImportMap,
+        inheritedBase?.requiresPackageBase === true,
         context.nativeDiagnostics,
         context.usedFactoryImports
     )
@@ -354,7 +375,12 @@ export function expandMixinClass(
                             typeParameters,
                             generatedName(ref.className, mixinRuntimeClassSuffix),
                             context,
-                            options
+                            options,
+                            // A construction mixin with its OWN `static new` (§7.19): the
+                            // runtime class declares that factory, so a DEPENDENCY's typed
+                            // `new` must not constrain it — see `createBaseParameter`.
+                            isConstructionMixin &&
+                                facts.classesByDeclaration.get(declaration)?.hasStaticNew === true
                         )
                     )
                 ],

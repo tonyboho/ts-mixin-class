@@ -652,6 +652,113 @@ it("makes a consumer of a declaration (.d.ts) construction-base mixin constructi
     }
 })
 
+// §7.32 through the package boundary: a published mixin that reaches `Base` ONLY through a
+// mixin it applies (`@mixin() class Signed implements Stamped`, no `extends` of its own)
+// publishes its own typed `.new` + `<Name>Config`; a downstream consumer and a downstream
+// SECOND-generation transitive mixin both stay construction-enabled.
+it("carries a transitive construction mixin (no own extends) through a declaration (.d.ts) package", async (t: Test) => {
+    const packageFiles = await buildDeclarationPackage(t, "construction-lib", [
+        {
+            fileName : "stamped.ts",
+            text     : `
+                import { mixin } from "ts-mixin-class"
+                import { Base } from "ts-mixin-class/base"
+
+                @mixin()
+                export class Stamped extends Base {
+                    public stamp!: number = 0
+                }
+            `
+        },
+        {
+            fileName : "signed.ts",
+            text     : `
+                import { mixin } from "ts-mixin-class"
+                import { Stamped } from "./stamped.js"
+
+                @mixin()
+                export class Signed implements Stamped {
+                    public signer: string = ""
+                }
+
+                @mixin()
+                export class Boxed<V> implements Stamped {
+                    public value: V | null = null
+                }
+            `
+        }
+    ])
+
+    const consumerText = `
+        import { mixin } from "ts-mixin-class"
+        import { Boxed, Signed } from "construction-lib/signed"
+        import type { SignedConfig } from "construction-lib/signed"
+
+        const config: SignedConfig = { stamp : 1, signer : "s" }
+        const signed = Signed.new(config)
+        const signer: string = signed.signer
+        const boxed = Boxed.new<number>({ stamp : 1, value : 2 })
+        const boxedValue: number | null = boxed.value
+
+        class Doc implements Signed {
+            public title: string = ""
+        }
+
+        const doc = Doc.new({ stamp : 1, signer : "s", title : "t" })
+        const docSigner: string = doc.signer
+
+        @mixin()
+        class Countersigned implements Signed {
+            public witness: string = ""
+        }
+
+        const countersigned = Countersigned.new({ stamp : 1, signer : "s", witness : "w" })
+        const witness: string = countersigned.witness
+
+        function typeOnlyChecks(): void {
+            // @ts-expect-error the dependency's required key is enforced on the published mixin
+            Signed.new({ signer : "s" })
+
+            // @ts-expect-error an unknown key is rejected
+            Signed.new({ stamp : 1, nope : 1 })
+
+            // @ts-expect-error direct new is banned on the published mixin
+            new Signed()
+
+            // @ts-expect-error the required key reaches the second-generation mixin
+            Countersigned.new({ witness : "w" })
+        }
+
+        void typeOnlyChecks
+        void [ signer, boxedValue, docSigner, witness ]
+    `
+
+    for (const [ plane, planeArguments ] of [ [ "emit", [] ], [ "source view", [ "--noEmit" ] ] ] as const) {
+        const fixture = await createTypeScriptFixture({
+            experimentalDecorators : false,
+            extraFiles             : packageFiles,
+            sourceFiles            : [ { fileName: "consumer.ts", text: consumerText } ]
+        })
+
+        try {
+            const result = await runCommand(
+                "node",
+                [ tscBinary, ...planeArguments, "-p", fixture.tsconfigFile ],
+                fixture.directory
+            )
+
+            t.isStrict(
+                result.exitCode,
+                0,
+                `${plane}: the published transitive mixin, its consumer and a downstream transitive mixin ` +
+                    `all construct through a typed .new:\n${commandOutput(result)}`
+            )
+        } finally {
+            await fixture.dispose()
+        }
+    }
+})
+
 // An ordinary class that EXTENDS an imported `.d.ts` construction base (a plain
 // `class AppBase extends Base`, published as declarations) must be recognised as a
 // construction base too: the subclass gets its own `.new` aggregating the inherited

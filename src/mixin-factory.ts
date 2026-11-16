@@ -16,7 +16,7 @@ import {
 } from "./naming.js"
 import { implementsTypes, requiredBaseType } from "./heritage.js"
 import { isNamedClassElement } from "./util.js"
-import { brandedConstructSignatureType } from "./construction-brand.js"
+import { brandedConstructSignatureType, permissiveStaticNewType } from "./construction-brand.js"
 import {
     cloneExpressionWithTypeArguments,
     heritageTypeToTypeReference,
@@ -50,7 +50,8 @@ export function createMixinFactoryExpression(
     typeParameters: ts.TypeParameterDeclaration[] | undefined,
     runtimeClassName: string,
     context: FileMixinContext,
-    options: TransformOptions
+    options: TransformOptions,
+    replaceDependencyStaticNew = false
 ): ts.FunctionExpression {
     const factory = tsInstance.factory
 
@@ -97,7 +98,7 @@ export function createMixinFactoryExpression(
         undefined,
         undefined,
         typeParameters?.map((typeParameter) => stripVarianceAnnotations(tsInstance, typeParameter)),
-        [ createBaseParameter(tsInstance, declaration, context) ],
+        [ createBaseParameter(tsInstance, declaration, context, replaceDependencyStaticNew) ],
         returnAnnotation,
         factory.createBlock(
             [
@@ -560,10 +561,18 @@ export function exportModifiersOf(
 // The static side uses `typeof <value>`, so statics never thread the mixin's type parameters
 // (a class's static side cannot reference them anyway — TS2302) — a generic required base
 // contributes its raw uninstantiated static side.
+//
+// `replaceDependencyStaticNew` — a construction mixin declaring its OWN `static new`: the
+// DEPENDENCIES' typed `new` is dropped from their statics (the consumer rule — Construction
+// invariant #3 — applied to a mixin: a dependency's `new(props?: DepConfig)` would TS2417
+// against the user's factory signature). `super.new(...)` in that factory then resolves to
+// the required base's `new`; with no required base of its own (the mixin reaches `Base`
+// through a dependency) the permissive stand-in takes its place.
 function createBaseParameter(
     tsInstance: TypeScript,
     declaration: ts.ClassDeclaration,
-    context: FileMixinContext
+    context: FileMixinContext,
+    replaceDependencyStaticNew = false
 ): ts.ParameterDeclaration {
     const factory            = tsInstance.factory
     const requiredBase       = requiredBaseType(tsInstance, declaration)
@@ -586,7 +595,10 @@ function createBaseParameter(
         baseInstanceType === undefined ? undefined : [ baseInstanceType ]
     )
 
-    const staticsTypes = baseStaticsTypes(tsInstance, declaration, context)
+    const staticsTypes = [
+        ...baseStaticsTypes(tsInstance, declaration, context, [], replaceDependencyStaticNew ? [ "new" ] : []),
+        ...(replaceDependencyStaticNew && requiredBase === undefined ? [ permissiveStaticNewType(tsInstance) ] : [])
+    ]
 
     return factory.createParameterDeclaration(
         undefined,
@@ -610,15 +622,21 @@ function baseStaticsTypes(
     // Keys to EXCLUDE from the inherited statics — the class's own static names, when the
     // caller models class-semantics SHADOWING (the return annotation). The base parameter
     // passes none: inside the factory `super.<baseStatic>` must keep seeing the base's own.
-    shadowedNames: readonly string[] = []
+    shadowedNames: readonly string[] = [],
+    // Keys to exclude from the DEPENDENCY statics only (the required base keeps them) —
+    // see `createBaseParameter`'s `replaceDependencyStaticNew`.
+    dependencyShadowedNames: readonly string[] = []
 ): ts.TypeNode[] {
     const factory            = tsInstance.factory
     const requiredBase       = requiredBaseType(tsInstance, declaration)
     const dependencyHeritage = localMixinHeritageTypes(tsInstance, declaration, context)
     // Built FRESH per use site — a type node cannot appear in two tree positions.
-    const shadowedLiterals = (): ts.TypeNode[] => shadowedNames.map((name) => {
+    const shadowedLiterals           = (): ts.TypeNode[] => shadowedNames.map((name) => {
         return factory.createLiteralTypeNode(factory.createStringLiteral(name))
     })
+    const dependencyShadowedLiterals = (): ts.TypeNode[] => dependencyShadowedNames
+        .filter((name) => !shadowedNames.includes(name))
+        .map((name) => factory.createLiteralTypeNode(factory.createStringLiteral(name)))
 
     return [
         ...(requiredBase === undefined
@@ -647,7 +665,8 @@ function baseStaticsTypes(
                         tsInstance.SyntaxKind.KeyOfKeyword,
                         factory.createTypeReferenceNode(runtimeMixinClassLocalName, undefined)
                     ),
-                    ...shadowedLiterals()
+                    ...shadowedLiterals(),
+                    ...dependencyShadowedLiterals()
                 ])
             ]))
     ]

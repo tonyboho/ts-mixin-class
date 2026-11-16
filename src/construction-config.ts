@@ -385,23 +385,41 @@ export type MixinConstructionNew = {
 // This builds a `{ new(props?): Instance }` member that the value cast prepends
 // so the mixin's standalone `.new(...)` resolves to the mixin type, alongside the
 // named config alias it references. Returns undefined when the mixin is not a
-// construction base.
+// construction base. A mixin WITHOUT its own `extends` opts in through the mixins it
+// applies, exactly like a consumer: `implicitRequiredBase` is the base those mixins
+// require (analysis-only — see `inheritedConstructionBase`), and
+// `requiredBaseIsConstructionBase` vouches for an imported dependency that requires the
+// package `Base` itself.
 export function createMixinConstructionNewType(
     tsInstance: TypeScript,
     sourceFile: ts.SourceFile,
     declaration: ts.ClassDeclaration,
     extendsType: ts.ExpressionWithTypeArguments | undefined,
+    implicitRequiredBase: ts.ExpressionWithTypeArguments | undefined,
     mixinRefs: ResolvedMixinRef[],
     options: TransformOptions,
     facts: SourceFileFacts,
     crossFile?: CrossFileContext,
     baseImportMap?: ImportMap,
+    requiredBaseIsConstructionBase = false,
     nativeDiagnostics?: NativeMixinDiagnostic[],
     usedImports?: Map<string, { specifier: string, importedName: string, localName: string, typeOnly?: boolean }>
 ): MixinConstructionNew | undefined {
     if (declaration.name === undefined ||
         facts.classesByDeclaration.get(declaration)?.hasStaticNew === true ||
-        !isConstructionBaseOptIn(tsInstance, sourceFile, extendsType, options, facts, new Set(), crossFile, baseImportMap)
+        !(
+            requiredBaseIsConstructionBase ||
+            isConstructionBaseOptIn(
+                tsInstance,
+                sourceFile,
+                extendsType ?? implicitRequiredBase,
+                options,
+                facts,
+                new Set(),
+                crossFile,
+                baseImportMap
+            )
+        )
     ) {
         return undefined
     }
@@ -412,7 +430,7 @@ export function createMixinConstructionNewType(
         sourceFile,
         declaration,
         extendsType,
-        undefined,
+        implicitRequiredBase,
         mixinRefs,
         options,
         facts,

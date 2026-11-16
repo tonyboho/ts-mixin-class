@@ -66,6 +66,40 @@ so the per-class overhead and how it scales are both visible. Run it in the `rep
 not the dev-time cross-check. (Complements `bench/c3`, which times the linearization step on
 abstract integer graphs; this times real emitted classes end to end.)
 
+### An imported mixin's required base is resolved only through the MIXIN's own module (found 2026-11-16)
+
+A consumer — and, since §7.32, a `@mixin` — of an IMPORTED mixin whose required base is a user
+construction class declared in a THIRD module is not construction-enabled: no `.new` is
+generated (`Property 'new' does not exist on type 'typeof Doc'`, both planes), although the
+runtime chain is correct.
+
+```ts
+// model.ts
+export class Model extends Base { public id!: string = "" }
+
+// tagged.ts — imports Model, does NOT re-export it
+@mixin() export class Tagged extends Model { public tag: string = "" }
+
+// consumer.ts
+class Doc implements Tagged { public title: string = "" }
+Doc.new({ id: "1", title: "t" })     // TS2339
+```
+
+Mechanism: the mixin registry records the base as a bare NAME (`RegisteredMixin.requiredBaseName`),
+and every reader (`importedRequiredBaseRef` in `context.ts`, the transitive-closure refs,
+`consumerBaseImportMap`) pairs that name with the MIXIN's module specifier. `canImportBase` then
+finds no such export in `tagged.ts`, the implicit required base is dropped, and both construction
+gates (`isConstructionConsumer`, `inheritedConstructionBase`) answer false. Adding
+`export { Model } from "./model.js"` to `tagged.ts` makes it work — which is how the cross-file
+pin in `construction-mixin-transitive-base.t.ts` is written.
+
+Fix direction: record the base's ORIGIN at registry time (the mixin file's own import binding —
+resolved file + exported name, plus the specifier as written for a bare package import) and build
+the generated import / registry key from it instead of the mixin's module. Touches the registry
+candidate, the three ref builders in `context.ts`, the compiler-host cache key and the `.d.ts`
+reader (a published declaration imports the base from wherever its emit put it). A base PRIVATE
+to its module must keep today's behavior (type-level base dropped, the runtime plan supplies it).
+
 ---
 
 ## Limitations (future tasks)

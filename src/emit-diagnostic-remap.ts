@@ -2,6 +2,7 @@ import type * as ts from "typescript"
 
 import { generatedStaticNewMarker } from "./construction-config.js"
 import { rewriteGeneratedNameDiagnostics } from "./diagnostic-name-rewrite.js"
+import { relocateCarrierDiagnostics } from "./diagnostic-carrier.js"
 import { relocateGeneratedBaseDiagnostics } from "./generated-base-diagnostics.js"
 import {
     composeEmittedSourceMap,
@@ -231,9 +232,11 @@ export function wrapProgramDiagnostics(
     // A diagnostic raised ON a generated `$base` interface (a member type conflict between the
     // consumer's layers) is moved onto the consumer's `implements` list first, in the checked
     // file's own coordinates — the position remap then translates that user span exactly. See
-    // `generated-base-diagnostics.ts`.
+    // `generated-base-diagnostics.ts`. A diagnostic born on a source-view DIAGNOSTIC CARRIER
+    // (a collision check) is moved onto the heritage span it reports about the same way —
+    // `diagnostic-carrier.ts`.
     const relocate = <Diagnostic extends ts.Diagnostic>(diagnostics: readonly Diagnostic[]): Diagnostic[] => {
-        return relocateGeneratedBaseDiagnostics(tsInstance, diagnostics)
+        return relocateCarrierDiagnostics(tsInstance, relocateGeneratedBaseDiagnostics(tsInstance, diagnostics))
     }
 
     program.getSyntacticDiagnostics   = (sourceFile, cancellationToken) => {

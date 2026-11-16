@@ -554,6 +554,10 @@ it("the emitted .d.ts.map composes back to exact original positions", async (t: 
 // line — the observed leak was the `extends __Consumer$base_base` value anchoring onto the
 // mixin's closing `}` through a collapsed gap-range entry (its printed position starts no
 // identifier, so the token-agreement check alone could not reject it).
+//
+// The mixin declares a STATIC so the static-collision check against the imported base is
+// part of that machinery: a pair whose mixin declares no static of its own generates no
+// check at all (§11.17), and the heritage type argument pinned below would not exist.
 
 const exportedConsumerText = trimIndent(`
     import { mixin } from "ts-mixin-class"
@@ -561,6 +565,10 @@ const exportedConsumerText = trimIndent(`
 
     @mixin()
     class Greeter {
+        static salutation(): string {
+            return "hello"
+        }
+
         public name: string = "Ada"
 
         greet(): string {

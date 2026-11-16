@@ -1265,6 +1265,82 @@ default inferred `typeof __X$class` is a flat class type. Guards: `isolated-decl
 (incl. a cross-package PLUGIN-LESS consumer via the `Mix<M, B>` recipe — the public helper in
 `base.ts`), and the declaration corpus builds with the option on.
 
+## Static member collisions (one rule, two carriers)
+
+At runtime a static name resolves to ONE implementation (the nearest layer's); the consumer's
+type intersects every layer's statics. Two layers declaring the same static name with types
+that do not agree leave the consumer misleadingly typed, so the transformer checks every pair
+of *static sources* (the consumer's base, each applied mixin) — `static-collisions.ts`. The
+rule is the `staticCollisionCheck` plugin option:
+
+- `"never"` (default) — the two member types cannot intersect (`string` vs `number`);
+  method-shaped and object-typed members that do intersect are accepted;
+- `"strict"` — the two member types are not identical;
+- `false` — off.
+
+**Which pairs, and the verdict, are decided ONCE for both planes** (`staticCollisionChecks`):
+
+- A pair is checked when the DECLARED static names of the two sources may overlap. Names come
+  from the file's facts (a same-file class), the mixin registry (`RegisteredMixin.staticNames`
+  — a source-file mixin in another file) or are UNKNOWN (a `.d.ts` mixin, an imported plain
+  base class). A known-empty side drops the pair whatever the other side is; a provably empty
+  overlap drops it; an unknown side keeps it. "Declared" is deliberate: a source's INHERITED
+  statics belong to another source of the same list (its dependency) or to its own required
+  base.
+- The verdict is the CHECKER's, through the mode's conflict-key type
+  (`StaticNeverConflictKeys` / `StaticStrictConflictKeys`, `runtime.ts`) — never the names.
+  Those types drop the FRAMEWORK statics (`new`, `mix`, the mixin metadata symbols): every
+  mixin value carries them with a per-mixin type and a consumer inherits none of them, so left
+  in, `"strict"` flagged ANY two mixins (their `mix` signatures always differ).
+- The message states the rule that fired (incompatible vs different types) and lists the
+  declared names both sources share when they are known.
+
+**Each plane carries the same conditional type its own way.** Emit: a never-constrained type
+parameter of the generated `$base` per check, instantiated in the consumer's heritage. Source
+view cannot — that heritage is position-preserved and identifier-bearing type nodes there are
+found by navigation — so it uses a DIAGNOSTIC CARRIER (`diagnostic-carrier.ts`):
+
+```ts
+void (undefined as unknown as <Check0 extends never = <check 0>, …>() => [ Check0, … ])
+```
+
+Every part of that shape is load-bearing (each was found by a failing plane):
+
+- **An EXPRESSION statement, not a declaration.** A named carrier (a type alias) is a TS6196
+  under `noUnusedLocals`, and a synthetic top-level DECLARATION has no parse-tree node —
+  `isDeclarationAndNotVisible` crashes on it under `declaration: true` (source-view invariant
+  #9; in the editor: no diagnostics at all). Declaration emit skips expression statements.
+- **Every type parameter is used** by the return type (TS6133 under `noUnusedParameters`).
+- **The whole subtree sits on ONE character — the consumer's closing brace.** A check
+  positioned on the heritage it reports about lies outside its own statement's range:
+  `preserveStatementListRanges` then stretches the statement over the class, and a token scan
+  of a parent whose child lies outside it walks the class text in between and fails on the
+  first identifier (invariant #5; `source-view-trivia` catches it). The anchor must be a
+  non-trivia character: the checker's error span starts with `skipTrivia`, which overshoots a
+  node anchored on whitespace (TS #20809 assertion) — and unlike other generated nodes, a
+  carrier EXPECTS diagnostics on it.
+- **The diagnostic is born on the brace and RELOCATED at the diagnostics seam**
+  (`relocateCarrierDiagnostics`, next to the `$base`-name relocation in
+  `wrapProgramDiagnostics`): the carrier is found by position, its check by the message the
+  TS2344 quotes (every check of a carrier shares the anchor), and the diagnostic takes the
+  heritage span the emit plane reports at. The carrier statement is the very node the
+  source-view program binds, so the seam recovers its checks by identity (a `WeakMap`).
+
+The §7.27 instance-member check (the navigable fast path) uses the same carrier.
+
+*Superseded (kept for context):* source view used to decide static collisions at transform
+time by NAME alone — any declared-name overlap between two same-file sources baked the error
+literal as a `$base` validation, whatever the types and whatever the option said, and sources
+from another file were skipped. `tsc --noEmit` and the editor disagreed with `tsc` in both
+directions. The carrier itself used to be a type alias with its check re-pinned onto the
+heritage; it was emitted only for the rare §7.27 overlap, which is how its three failures on
+VALID code (TS6196, the declaration-emit crash, the stranded identifier) went unnoticed.
+
+Guards: `static-collision-plane-parity.t.ts` (every shape × mode × layout in both planes, the
+diagnostics compared line for line; the carriers under `noUnusedLocals` /
+`noUnusedParameters` / `declaration`), `static-member-shapes.t.ts`, `tsserver-diagnostics.t.ts`
+(the editor), `source-view-trivia.t.ts` and the stress planes over `type-errors.ts`.
+
 ## Symptom → cause
 
 The same crash text has several possible causes; check in this order before assuming the obvious.
@@ -1369,11 +1445,14 @@ navigate from at all, the second is broken code where `$base` is the diagnostics
 user fixes the diagnostics (or navigates from the base class's own declaration).
 - classes with NO explicit extends clause (implicit required base / empty base) — no source
   token exists, so there is nothing to navigate from;
-- classes **with diagnosed heritage** (unsatisfied required base, static collisions, missing
-  runtime values, a mixin extending a mixin, a dependency-linearization conflict) — only on
-  broken code; `$base` positions those diagnostics (`type-errors.ts` heritage sites are the
-  tolerated empties in `stress-references`; every other class-extends site — mixins included —
-  must now resolve, `inClassExtends`).
+- classes **with diagnosed heritage** (unsatisfied required base, missing runtime values, a
+  mixin extending a mixin, a dependency-linearization conflict) — only on broken code; `$base`
+  positions those diagnostics (`type-errors.ts` heritage sites are the tolerated empties in
+  `stress-references`; every other class-extends site — mixins included — must now resolve,
+  `inClassExtends`). A STATIC COLLISION is no longer in this list: its check rides a diagnostic
+  carrier of its own (see "Static member collisions"), so it never costs the consumer its fast
+  path. *(Superseded, kept for context: a declared-name overlap used to bake an error literal
+  into the heritage as a `$base` validation, forcing the pair path.)*
 
 Superseded residual entry (closed, kept for context): a `@mixin` class's OWN heritage used to
 keep the pair unconditionally — the `extends RequiredBase` span was overwritten by the

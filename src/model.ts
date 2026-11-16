@@ -90,6 +90,13 @@ export type RegisteredMixin = {
     // as its type-level base instead, and the mixin's published config (see
     // `importedRequiredBaseRef`).
     constructionEnabled?      : boolean,
+    // Source-file mixins only: the names of the statics the mixin itself DECLARES
+    // (normalized by JavaScript property identity, like `ClassFacts.staticNames`). Lets a
+    // consumer in ANOTHER file prove that two mixins share no static name — no collision
+    // check is generated for the pair — and name the colliding member when they do.
+    // Undefined for a `.d.ts` mixin: its statics are unknown here, so every pair it takes
+    // part in is checked at the type level.
+    staticNames?              : string[],
     configProperties          : ConfigProperty[],
     // `.d.ts` mixins only: the published `"new"(props: …)` parameter is REQUIRED. The
     // fact transport strips computed/symbol keys (unspellable here), so their
@@ -250,6 +257,9 @@ export type ResolvedMixinRef = {
     } | undefined,
     dependencies         : string[],
     declaration          : ts.ClassDeclaration | undefined,
+    // An IMPORTED source-file mixin's declared static names (`RegisteredMixin.staticNames`);
+    // undefined for a same-file mixin (its facts answer) and for a `.d.ts` one (unknown).
+    staticNames?         : ReadonlySet<string>,
     configProperties     : ConfigProperty[],
     // Set for an IMPORTED mixin whose `<Name>Config` alias is importable (see
     // `RegisteredMixin.configAliasAvailable`): the module specifier and exported alias
@@ -318,7 +328,7 @@ export type RequiredBaseRequirement = {
 export type StaticSource = {
     name        : string,
     typeNode    : ts.TypeNode,
-    staticNames : Set<string> | undefined
+    staticNames : ReadonlySet<string> | undefined
 }
 
 export type ConfigProperty = {

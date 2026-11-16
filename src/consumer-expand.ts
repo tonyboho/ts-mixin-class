@@ -46,7 +46,11 @@ import {
 } from "./mixin-refs.js"
 import { reduceTransitiveMixinHeritageTypes } from "./transitive-heritage-workaround.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
-import { createInstanceCollisionStatements, createStaticCollisionValidations } from "./static-collisions.js"
+import {
+    createInstanceCollisionStatements,
+    createStaticCollisionStatements,
+    createStaticCollisionValidations
+} from "./static-collisions.js"
 import {
     nativeDiagnosticOn,
     DependencyLinearizationError,
@@ -301,21 +305,40 @@ export function expandConsumerClass(
     // that constructor's own signature — not `$base`'s — governs an external `new`, so branding
     // `$base` is useless there (and would only break the constructor's `super()`); the brand goes
     // on the constructor's parameter instead (emit only — see below).
-    const hasOwnConstructor          = declaration.members.some((member) => tsInstance.isConstructorDeclaration(member))
-    const brandsConstruction         = isConstructionConsumer && !hasOwnConstructor
-    const staticCollisionValidations = createStaticCollisionValidations(
-        tsInstance,
-        sourceFile,
-        declaration,
-        expansion.extendsType,
-        implicitRequiredBase,
-        emptyBaseName,
-        linearized,
-        expansion.generatedHeritageTypeRange,
-        facts,
-        options.staticCollisionCheck,
-        options.sourceView
-    )
+    const hasOwnConstructor  = declaration.members.some((member) => tsInstance.isConstructorDeclaration(member))
+    const brandsConstruction = isConstructionConsumer && !hasOwnConstructor
+    // Static collisions are ONE set of checks rendered per plane (see `static-collisions.ts`):
+    // emit carries them as `$base` validation type parameters; source view as an alias of
+    // its own, off the position-preserved heritage — so they never cost the consumer its
+    // navigable fast path.
+    const staticCollisionValidations = options.sourceView
+        ? []
+        : createStaticCollisionValidations(
+            tsInstance,
+            sourceFile,
+            declaration,
+            expansion.extendsType,
+            implicitRequiredBase,
+            emptyBaseName,
+            linearized,
+            expansion.generatedHeritageTypeRange,
+            facts,
+            options.staticCollisionCheck
+        )
+    const staticCollisionStatements  = options.sourceView
+        ? createStaticCollisionStatements(
+            tsInstance,
+            sourceFile,
+            declaration,
+            expansion.extendsType,
+            implicitRequiredBase,
+            emptyBaseName,
+            linearized,
+            expansion.generatedHeritageTypeRange,
+            facts,
+            options.staticCollisionCheck
+        )
+        : []
     const consumerValidations        = [
         ...requiredBaseValidations,
         ...staticCollisionValidations
@@ -426,6 +449,7 @@ export function expandConsumerClass(
                 reducedMixinHeritage,
                 facts
             ),
+            ...staticCollisionStatements,
             ...configAliasStatement
         ]
     }
@@ -528,7 +552,14 @@ export function expandConsumerClass(
                 declaration
             ) ]
 
-    return [ ...emptyBaseClass, baseInterface, baseClass, updatedConsumer, ...configAliasStatement ]
+    return [
+        ...emptyBaseClass,
+        baseInterface,
+        baseClass,
+        updatedConsumer,
+        ...staticCollisionStatements,
+        ...configAliasStatement
+    ]
 }
 
 // Builds the source-view navigable-base fast path: the consumer class re-extends

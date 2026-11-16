@@ -232,6 +232,21 @@ persisted instanceof ModelBase
 persisted instanceof Persisted
 ```
 
+### Static member collisions
+
+At runtime a consumer inherits only one implementation of a static member, so two mixins
+declaring the same static name are checked. The `staticCollisionCheck` plugin option sets the
+rule: `"never"` (the default) reports types that cannot be combined, such as `string` and
+`number`; `"strict"` reports any difference in type; `false` disables the check.
+
+```json
+{
+    "transform": "ts-mixin-class",
+    "transformProgram": true,
+    "staticCollisionCheck": "strict"
+}
+```
+
 ## Manual application
 
 Mixin classes can also be applied manually. This is for the case when a library publishes

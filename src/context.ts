@@ -124,6 +124,10 @@ function importedRequiredBaseRef(
     }
 }
 
+function registeredStaticNames(registered: RegisteredMixin): ReadonlySet<string> | undefined {
+    return registered.staticNames === undefined ? undefined : new Set(registered.staticNames)
+}
+
 function packageBaseRequiredBaseRef(
     packageName: string,
     localName: string
@@ -359,6 +363,7 @@ function addImportedMixinRefs(
                 requiredBase,
                 dependencies      : registered.dependencies,
                 declaration       : undefined,
+                staticNames       : registeredStaticNames(registered),
                 configProperties  : registered.configProperties,
                 // Route when the import resolves to the DECLARING module, or to a barrel
                 // the registry flagged as forwarding the `<Name>Config` alias (an
@@ -489,6 +494,7 @@ function addQualifiedMixinRefs(
             requiredBase,
             dependencies      : registered.dependencies,
             declaration       : undefined,
+            staticNames       : registeredStaticNames(registered),
             configProperties  : registered.configProperties,
             // Declaring-module-or-forwarding-barrel check — see the named-import site above.
             configAliasImport : registered.configAliasAvailable === true &&
@@ -598,6 +604,7 @@ function addTransitiveRegistryClosure(
             ),
             dependencies         : registered.dependencies,
             declaration          : undefined,
+            staticNames          : registeredStaticNames(registered),
             configProperties     : registered.configProperties,
             missingRuntimeImport : crossFile.canImportRuntimeValue?.(registered.fileName) === false
                 ? {

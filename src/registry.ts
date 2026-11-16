@@ -100,6 +100,7 @@ export function buildMixinRegistry(
                 ? requiredBaseOrigin(tsInstance, candidate, importMapOf(candidate.sourceFile), resolvedOptions)
                 : undefined,
             constructionEnabled     : candidate.constructionEnabled,
+            staticNames             : candidate.staticNames,
             configProperties        : candidate.configProperties,
             configRequiresArgument  : candidate.configRequiresArgument,
             configAliasAvailable    : candidate.configAliasAvailable,
@@ -401,6 +402,8 @@ export type Candidate = {
     requiredBaseIsPackageBase : boolean,
     // `.d.ts` mixins only — see `RegisteredMixin.constructionEnabled`.
     constructionEnabled?      : boolean,
+    // Source-file mixins only — see `RegisteredMixin.staticNames`.
+    staticNames?              : string[],
     configProperties          : ConfigProperty[],
     // `.d.ts` construction mixins only — see `RegisteredMixin.configRequiresArgument`.
     configRequiresArgument?   : boolean,
@@ -891,6 +894,7 @@ function collectSourceFileMixinCandidates(
             requiredBaseName          : classFacts.requiredBaseName,
             requiredBaseIsPackageBase : classFacts.extendsType !== undefined &&
                 isPackageBaseExpression(tsInstance, classFacts.extendsType.expression, options, facts),
+            staticNames             : [ ...classFacts.staticNames ].sort(),
             configProperties        : classFacts.configProperties,
             declarationHeritage     : false,
             defaultExport           : classFacts.defaultExport,

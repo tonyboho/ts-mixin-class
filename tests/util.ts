@@ -31,6 +31,9 @@ export type TypeScriptFixtureOptions = {
     experimentalDecorators : boolean,
     compilerOptions?       : Record<string, unknown>,
     compilerPlugins?       : Record<string, unknown>[],
+    // Extra keys for the transformer's OWN plugin entry (`staticCollisionCheck`,
+    // `fillMissedInitializersWith`, …) — the way a user configures it in tsconfig.
+    transformerOptions?    : Record<string, unknown>,
     keep?                  : boolean
 }
 
@@ -67,7 +70,8 @@ export async function createTypeScriptFixture(options: TypeScriptFixtureOptions)
         options.sourceFiles.map(({ fileName }) => fileName),
         options.experimentalDecorators,
         options.compilerOptions,
-        options.compilerPlugins
+        options.compilerPlugins,
+        options.transformerOptions
     ))
 
     for (const { fileName, text } of [ ...options.sourceFiles, ...(options.extraFiles ?? []) ]) {
@@ -106,7 +110,8 @@ function createTsconfig(
     sourceFileNames: string[],
     experimentalDecorators: boolean,
     compilerOptions: Record<string, unknown> | undefined,
-    compilerPlugins: Record<string, unknown>[] | undefined
+    compilerPlugins: Record<string, unknown>[] | undefined,
+    transformerOptions: Record<string, unknown> | undefined
 ): unknown {
     const {
         plugins : compilerOptionPlugins,
@@ -126,7 +131,8 @@ function createTsconfig(
             plugins                 : [
                 {
                     transform        : "ts-mixin-class",
-                    transformProgram : true
+                    transformProgram : true,
+                    ...transformerOptions
                 },
                 // The editor-only companion plugin: the transform appends each generated
                 // `<Name>Config` alias as real text past the document end so its name renders

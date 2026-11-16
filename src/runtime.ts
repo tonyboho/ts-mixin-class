@@ -6,8 +6,17 @@ import { Empty, base, factory, requirements, type AnyConstructor, type ClassStat
 // numeric key is remapped to its string form before the conflict-key intersection — without
 // this, `keyof` yields the numeric literal `0`, which never intersects `"0"` and the
 // collision passes silently. Symbol and string keys are untouched.
+//
+// The FRAMEWORK's own statics are dropped: `mix` and the mixin metadata symbols exist on
+// every mixin value with a per-mixin type, and `new` is every construction class's own
+// generated factory — a consumer never inherits any of them from a mixin (its statics bag
+// omits `new`/`mix`, and it generates its own `new`), so they cannot collide. Left in, the
+// "strict" rule flagged ANY two mixins: their `mix` signatures always differ.
+type FrameworkStaticKey = "new" | "mix" | typeof factory | typeof requirements | typeof base
+
 type NormalizedStatics<T> = {
-    [Key in keyof ClassStatics<T> as Key extends number ? `${Key}` : Key]: ClassStatics<T>[Key]
+    [Key in keyof ClassStatics<T> as Key extends FrameworkStaticKey ? never : Key extends number ? `${Key}` : Key]:
+        ClassStatics<T>[Key]
 }
 
 export type StaticNeverConflictKeys<Left, Right> = {

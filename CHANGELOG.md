@@ -1,5 +1,29 @@
 # ts-mixin-class
 
+## 0.0.19 - 2026-11-16
+
+### Patch Changes
+
+- f644c82: A `@mixin` that reaches `Base` only through a mixin it applies (`@mixin() class B implements A`,
+  where `A extends Base`) is now construction-enabled like a plain class consuming `A`: `B.new(...)`
+  takes `BConfig` and returns `B` (a generic mixin accepts its type arguments), and direct `new B()`
+  is rejected. Previously `B.new` resolved to `A`'s factory unless `B` repeated `extends Base`.
+
+  A mixin's own `static new` no longer conflicts (TS2417) with the generated `.new` of a mixin it
+  applies.
+
+- 3f49bd1: A class consuming a published mixin now gets its `.new` even when the mixin's required base is
+  a construction class the consumer cannot import — the mixin is imported by a package subpath
+  and nothing re-exports its base.
+- 4130515: A class consuming an imported mixin now gets its `.new` when the mixin's required base is a
+  construction class declared in a third module — the mixin's module no longer has to re-export
+  its base. The same applies to a published mixin imported through its package's barrel.
+- db321e4: The static member collision check now gives the same result with `tsc`, `tsc --noEmit` and in
+  the editor, following the `staticCollisionCheck` option everywhere. `--noEmit` and the editor no
+  longer report static members whose types can be combined (default mode), and now report a
+  collision between mixins declared in another file. In `"strict"` mode, mixins with unrelated
+  statics are no longer reported.
+
 ## 0.0.18 - 2026-09-17
 
 ### Patch Changes

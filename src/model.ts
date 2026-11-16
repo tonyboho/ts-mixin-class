@@ -54,6 +54,12 @@ export type MixinDecoratorImports = {
     namespaces  : Set<string>
 }
 
+export type RequiredBaseOrigin = {
+    fileName     : string,
+    exportedName : string,
+    specifier    : string
+}
+
 export type RegisteredMixin = {
     fileName                  : string,
     name                      : string,
@@ -65,6 +71,17 @@ export type RegisteredMixin = {
     // base), so consumers must import it from the package rather than from the
     // mixin's own module, and are construction-enabled.
     requiredBaseIsPackageBase : boolean,
+    // Where the mixin's OWN file imports its (non-package) required base from, when the
+    // base is not declared in the mixin's module: the resolved module, the name it is
+    // exported under there (the import may rename it locally), and the specifier as the
+    // mixin's file writes it. Another file of the program reuses a NON-RELATIVE specifier
+    // verbatim (a package or a `paths` alias) and recomputes a relative one against its
+    // own location, keeping the written extension style (`./model.js` vs `./model`).
+    // Without it a reader would pair `requiredBaseName` with the MIXIN's module, which
+    // only works when that module re-exports the base. Source-file mixins only: a
+    // published `.d.ts` reaches its base through package-internal paths a consumer cannot
+    // spell, so it keeps the mixin-module route.
+    requiredBaseOrigin?       : RequiredBaseOrigin,
     configProperties          : ConfigProperty[],
     // `.d.ts` mixins only: the published `"new"(props: …)` parameter is REQUIRED. The
     // fact transport strips computed/symbol keys (unspellable here), so their

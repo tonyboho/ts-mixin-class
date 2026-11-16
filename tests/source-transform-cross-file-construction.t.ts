@@ -759,6 +759,92 @@ it("carries a transitive construction mixin (no own extends) through a declarati
     }
 })
 
+// §10.28 at the package boundary. A published mixin reaches its base through a
+// package-internal relative path a consumer cannot spell, so the base is looked for in
+// the module the consumer imports the mixin FROM: the package's BARREL forwards both, and
+// the consumer of the barrel is construction-enabled. Was broken on its own account: the
+// registry clones a mixin's entry for a barrel that forwards its config alias BEFORE a
+// `.d.ts` mixin's required base is discovered, so the clone carried no base at all.
+it("a declaration (.d.ts) mixin whose base lives in another module of the package is reached through the package barrel", async (t: Test) => {
+    const packageFiles = await buildDeclarationPackage(t, "construction-lib", [
+        {
+            fileName : "model.ts",
+            text     : `
+                import { Base } from "ts-mixin-class/base"
+
+                export class Model extends Base {
+                    public id!: string = ""
+                }
+            `
+        },
+        {
+            fileName : "tagged.ts",
+            text     : `
+                import { mixin } from "ts-mixin-class"
+                import { Model } from "./model.js"
+
+                @mixin()
+                export class Tagged extends Model {
+                    public tag: string = ""
+                }
+            `
+        },
+        {
+            fileName : "index.ts",
+            text     : `
+                export * from "./model.js"
+                export * from "./tagged.js"
+            `
+        }
+    ])
+
+    for (const [ plane, planeArguments ] of [ [ "emit", [] ], [ "source view", [ "--noEmit" ] ] ] as const) {
+        const fixture = await createTypeScriptFixture({
+            experimentalDecorators : false,
+            extraFiles             : packageFiles,
+            sourceFiles            : [
+                {
+                    fileName : "consumer.ts",
+                    text     : `
+                        import { Tagged } from "construction-lib/index"
+
+                        class Doc implements Tagged {
+                            public title: string = ""
+                        }
+
+                        const doc = Doc.new({ id : "1", tag : "g", title : "t" })
+                        const id: string = doc.id
+
+                        function typeOnlyChecks(): void {
+                            // @ts-expect-error the package base's required key is enforced
+                            Doc.new({ title : "t" })
+                        }
+
+                        void typeOnlyChecks
+                        void id
+                    `
+                }
+            ]
+        })
+
+        try {
+            const result = await runCommand(
+                "node",
+                [ tscBinary, ...planeArguments, "-p", fixture.tsconfigFile ],
+                fixture.directory
+            )
+
+            t.isStrict(
+                result.exitCode,
+                0,
+                `${plane}: a consumer of the package barrel gets .new with the base's config:\n${commandOutput(result)}`
+            )
+        } finally {
+            await fixture.dispose()
+        }
+    }
+})
+
 // An ordinary class that EXTENDS an imported `.d.ts` construction base (a plain
 // `class AppBase extends Base`, published as declarations) must be recognised as a
 // construction base too: the subclass gets its own `.new` aggregating the inherited

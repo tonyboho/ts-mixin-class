@@ -1001,9 +1001,10 @@ instance type) has its own rules:
    - The `.d.ts` marker is unchanged: a transitive mixin still publishes a bare
      `RuntimeMixinClass` (no base argument) — downstream consumers and second-generation mixins
      reach `Base` through the linearized dependency, whose own entry carries it.
-   - Shared limit with the consumer path: an IMPORTED dependency's non-package required base is
-     resolved through the dependency's own module (TODO.md, "required base is resolved only
-     through the MIXIN's own module").
+   - An IMPORTED dependency's non-package required base is located exactly as for a consumer —
+     invariant #12. *(Superseded, kept for context: at the time this invariant landed that base
+     was resolved through the dependency's own module only, a limit shared with the consumer
+     path.)*
    - *Superseded (kept for context):* the mixin path used to gate construction on the mixin's own
      `extends` clause alone (`const requiredBase = declaredRequiredBase`), so a transitive mixin
      generated no `.new` and `B.new` resolved to the consumed mixin's factory. Every
@@ -1013,6 +1014,50 @@ instance type) has its own rules:
    Guards: `construction-mixin-transitive-base.t.ts`, the `.d.ts` test in
    `source-transform-cross-file-construction.t.ts`, and the
    `fixture-suite/src/construction-mixin-transitive-base.t.ts` corpus entry (stress planes).
+
+12. **An imported mixin's required base is located by its ORIGIN, not by the mixin's module.**
+   The registry records a mixin's base as a NAME (`RegisteredMixin.requiredBaseName`); a file
+   that consumes the mixin must turn it into an importable `{ module, exported name }` — it
+   feeds the generated `<Mixin>$requiredBase` alias import, `canImportBase`, and (through
+   `consumerBaseImportMap`) the construction-base registry key that decides the construction
+   opt-in and the base's config. `requiredBaseOrigin` (set in `buildMixinRegistry` from the
+   mixin FILE's own import binding) is where the mixin's file imports the base from: resolved
+   file, the name it is exported under THERE (a renamed import must not leak its local name),
+   and the specifier as written. `requiredBaseModule` (`context.ts`, the one helper behind all
+   three ref builders — named import, namespace-import member, transitive registry closure)
+   respells it for the consuming file: a non-relative specifier verbatim, a relative one
+   recomputed against the consumer with the WRITTEN extension kept (NodeNext needs `./model.js`).
+   Load-bearing details:
+   - **The origin must resolve back to itself from the consumer**, else the mixin-module route
+     is kept — a respelled specifier is a guess (rootDirs, a workspace package the consumer does
+     not depend on), and a wrong guess would drop a base that a re-export still reaches.
+   - **No origin for a locally declared base, a namespace binding, a base that IS the consuming
+     file's own class (a circular import — no self-import is generated), or a `.d.ts` mixin.** A
+     published declaration reaches its base through a package-internal relative path; which
+     subpath (if any) exposes that module is the package's `exports` business, so the base is
+     looked for in the module the consumer imports the mixin from (its barrel, or a re-export
+     next to the mixin). A subpath that does not forward the base stays a limit (TODO.md).
+   - **Set at entry CREATION.** The barrel pass (`addReExportAliasKeys`) CLONES an entry for a
+     barrel that forwards the config alias; anything assigned to the declaring entry afterwards
+     never reaches the clone. That is exactly how a `.d.ts` mixin's `requiredBaseName` — only
+     discovered in the later dependency loop, as the first heritage name that is not a mixin —
+     went missing for every consumer importing the mixin through such a barrel; a post-pass now
+     carries it over. `dependencies` survives only because the array is shared by reference.
+   - **A reused binding of the consumer's own must be a VALUE import.** Source view names the base
+     as a value in the generated heritage; a `import type { Base }` binding there is TS1361, so
+     a type-only binding is skipped and the generated alias (a value import) is used instead.
+   - A base PRIVATE to the mixin's module has no origin and no export: the type-level base is
+     dropped and the runtime plan supplies it (unchanged — the load-bearing case of the base-plan
+     section above).
+   - The origin is in the registry cache key (`registryCacheKey`): moving a base to another
+     module must invalidate the consumer's cached transform.
+   - *Superseded (kept for context):* every reader used to pair `requiredBaseName` with the
+     MIXIN's module specifier. It worked whenever the mixin's module declared or re-exported its
+     base, and silently dropped the implicit base otherwise — for a construction base that meant
+     no `.new` on the consumer at all, with a correct runtime.
+   Guards: `required-base-third-module.t.ts`, the barrel `.d.ts` test in
+   `source-transform-cross-file-construction.t.ts`, and the
+   `fixture-suite/src/third-module-base*.ts` corpus entry.
 
 ## Emit-path diagnostic remapping
 

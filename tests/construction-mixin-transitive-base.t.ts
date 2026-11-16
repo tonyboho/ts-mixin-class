@@ -546,9 +546,9 @@ const crossFileSources = [
     // A user construction CLASS as the imported dependency's required base: the transitive
     // mixin's file imports neither the class nor \`Base\` — the base is analysed, never
     // imported (an unused generated import would fail the build under \`noUnusedLocals\`).
-    // The dependency's module RE-EXPORTS its base: an imported mixin's required base is
-    // resolved through the mixin's own module, for consumers and mixins alike (a base
-    // reachable only from a third module is a known gap of both — see TODO.md).
+    // Here the dependency's module also RE-EXPORTS its base; the form where it does not
+    // (a base reachable only from a third module, §10.28) is pinned for consumers and
+    // transitive mixins alike in required-base-third-module.t.ts.
     {
         fileName : "model.ts",
         text     : trimIndent(`

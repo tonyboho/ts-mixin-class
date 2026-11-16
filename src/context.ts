@@ -7,6 +7,7 @@ import {
     type FileMixinContext,
     type MixinDecoratorImports,
     type NativeMixinDiagnostic,
+    type RegisteredMixin,
     type ResolvedMixinRef,
     type TransformOptions
 } from "./model.js"
@@ -18,23 +19,77 @@ import { hasModifier } from "./util.js"
 import type { TypeScript } from "./util.js"
 
 
+// The module a file of the program imports a registered mixin's (non-package) required
+// base FROM. The base's recorded ORIGIN wins — the module the mixin's own file imports it
+// from, respelled for `sourceFile` — whenever that spelling resolves back to the origin:
+// the mixin's module need not re-export its base. Otherwise the mixin's own module
+// (`mixinSpecifier`), where a locally declared base lives and where a base is looked for
+// when no origin is recorded (a published `.d.ts` mixin).
+function requiredBaseModule(
+    sourceFile: ts.SourceFile,
+    crossFile: CrossFileContext,
+    registered: RegisteredMixin,
+    requiredBaseName: string,
+    mixinResolvedFileName: string,
+    mixinSpecifier: string
+): { resolvedFileName: string, specifier: string, importedName: string } {
+    const origin = registered.requiredBaseOrigin
+
+    if (origin !== undefined && normalizePath(origin.fileName) !== normalizePath(sourceFile.fileName)) {
+        // A relative path is recomputed against the importing file, keeping the written
+        // extension style (`./model.js` under NodeNext vs a bare `./model`).
+        const specifier = origin.specifier.startsWith(".")
+            ? relativeImportSpecifier(sourceFile.fileName, origin.fileName) +
+                (/\.[cm]?[jt]sx?$/.exec(origin.specifier)?.[0] ?? "")
+            : origin.specifier
+        const resolved  = crossFile.resolveModuleFileName(specifier, sourceFile.fileName)
+
+        if (resolved !== undefined && normalizePath(resolved) === normalizePath(origin.fileName)) {
+            return { resolvedFileName: resolved, specifier, importedName: origin.exportedName }
+        }
+    }
+
+    return { resolvedFileName: mixinResolvedFileName, specifier: mixinSpecifier, importedName: requiredBaseName }
+}
+
 function importedRequiredBaseRef(
-    importMap: ImportMap,
-    resolvedFileName: string,
-    specifier: string,
-    importedName: string,
+    sourceFile: ts.SourceFile,
+    crossFile: CrossFileContext,
+    importMap: ImportMap | undefined,
+    registered: RegisteredMixin,
+    mixinResolvedFileName: string,
+    mixinSpecifier: string,
     fallbackLocalName: string,
-    requiredBaseIsPackageBase: boolean,
     packageName: string
 ): ResolvedMixinRef["requiredBase"] {
+    if (registered.requiredBaseName === undefined) {
+        return undefined
+    }
+
     // A mixin whose required base is the package `Base` carries it from the
     // package, not from the mixin's own module (which does not re-export `Base`).
-    if (requiredBaseIsPackageBase) {
+    if (registered.requiredBaseIsPackageBase) {
         return packageBaseRequiredBaseRef(packageName, fallbackLocalName)
     }
 
-    for (const [ localName, imported ] of importMap) {
-        if (imported.resolvedFileName === resolvedFileName && imported.importedName === importedName) {
+    const baseModule = requiredBaseModule(
+        sourceFile,
+        crossFile,
+        registered,
+        registered.requiredBaseName,
+        mixinResolvedFileName,
+        mixinSpecifier
+    )
+
+    // The file already imports the base itself: reuse its binding, no generated import.
+    // Never a TYPE-ONLY binding — source view names the base as a VALUE in the generated
+    // heritage (TS1361); the generated alias import below is a value import.
+    for (const [ localName, imported ] of importMap ?? []) {
+        if (imported.namespace !== true &&
+            !imported.typeOnly &&
+            normalizePath(imported.resolvedFileName) === normalizePath(baseModule.resolvedFileName) &&
+            imported.importedName === baseModule.importedName
+        ) {
             return {
                 localName,
                 import        : undefined,
@@ -46,9 +101,9 @@ function importedRequiredBaseRef(
     return {
         localName : fallbackLocalName,
         import    : {
-            specifier,
-            importedName,
-            localName : fallbackLocalName
+            specifier    : baseModule.specifier,
+            importedName : baseModule.importedName,
+            localName    : fallbackLocalName
         },
         isPackageBase : false
     }
@@ -266,17 +321,16 @@ function addImportedMixinRefs(
                 )
             }
 
-            const requiredBase = registered.requiredBaseName === undefined
-                ? undefined
-                : importedRequiredBaseRef(
-                    importMap,
-                    imported.resolvedFileName,
-                    importFacts.specifier,
-                    registered.requiredBaseName,
-                    localName + "$requiredBase",
-                    registered.requiredBaseIsPackageBase,
-                    options.packageName
-                )
+            const requiredBase = importedRequiredBaseRef(
+                sourceFile,
+                crossFile,
+                importMap,
+                registered,
+                imported.resolvedFileName,
+                importFacts.specifier,
+                localName + "$requiredBase",
+                options.packageName
+            )
 
             const ref: ResolvedMixinRef = {
                 key,
@@ -322,7 +376,7 @@ function addImportedMixinRefs(
         }
     }
 
-    addQualifiedMixinRefs(facts, importMap, crossFile, context, options)
+    addQualifiedMixinRefs(sourceFile, facts, importMap, crossFile, context, options)
 }
 
 // QUALIFIED references through a NAMESPACE import: `import * as lib from "./logger"` +
@@ -334,6 +388,7 @@ function addImportedMixinRefs(
 // qualified forms from it), while the factory imports under a sanitized local alias exactly
 // like a named import.
 function addQualifiedMixinRefs(
+    sourceFile: ts.SourceFile,
     facts: SourceFileFacts,
     importMap: ImportMap,
     crossFile: CrossFileContext,
@@ -396,17 +451,16 @@ function addQualifiedMixinRefs(
             )
         }
 
-        const requiredBase = registered.requiredBaseName === undefined
-            ? undefined
-            : importedRequiredBaseRef(
-                importMap,
-                binding.resolvedFileName,
-                specifier,
-                registered.requiredBaseName,
-                aliasBase + "$requiredBase",
-                registered.requiredBaseIsPackageBase,
-                options.packageName
-            )
+        const requiredBase = importedRequiredBaseRef(
+            sourceFile,
+            crossFile,
+            importMap,
+            registered,
+            binding.resolvedFileName,
+            specifier,
+            aliasBase + "$requiredBase",
+            options.packageName
+        )
 
         const ref: ResolvedMixinRef = {
             key,
@@ -514,19 +568,19 @@ function addTransitiveRegistryClosure(
                 specifier,
                 importedName : generatedName(registered.name, mixinFactorySuffix)
             },
-            requiredBase : registered.requiredBaseName === undefined
-                ? undefined
-                : registered.requiredBaseIsPackageBase
-                    ? packageBaseRequiredBaseRef(options.packageName, registered.name + "$requiredBase")
-                    : {
-                        localName : registered.name + "$requiredBase",
-                        import    : {
-                            specifier,
-                            importedName : registered.requiredBaseName,
-                            localName    : registered.name + "$requiredBase"
-                        },
-                        isPackageBase : false
-                    },
+            // A TRANSITIVE dependency the file does not import: no binding of the file's
+            // own is looked up (`importMap` undefined) — the base always rides a generated
+            // alias import.
+            requiredBase : importedRequiredBaseRef(
+                sourceFile,
+                crossFile,
+                undefined,
+                registered,
+                registered.fileName,
+                specifier,
+                registered.name + "$requiredBase",
+                options.packageName
+            ),
             dependencies         : registered.dependencies,
             declaration          : undefined,
             configProperties     : registered.configProperties,

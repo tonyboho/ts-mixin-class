@@ -244,6 +244,12 @@ export function registryCacheKey(
                 entry.name,
                 String(entry.defaultExport),
                 entry.requiredBaseName ?? "",
+                // Where the base is imported from decides the consumer's generated import
+                // and its construction opt-in — moving the base to another module must
+                // invalidate the consumer's cached transform.
+                entry.requiredBaseOrigin === undefined
+                    ? ""
+                    : `${entry.requiredBaseOrigin.fileName}>${entry.requiredBaseOrigin.exportedName}>${entry.requiredBaseOrigin.specifier}`,
                 entry.dependencies.join(","),
                 entry.configProperties.map((property) => {
                     return `${property.name}:${String(property.optional)}`

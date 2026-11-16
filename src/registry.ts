@@ -17,6 +17,7 @@ import {
     type ConfigProperty,
     type ConstructionBaseRegistry,
     type MixinRegistry,
+    type RegisteredMixin,
     type TransformOptions
 } from "./model.js"
 import { normalizePath, shouldSkipFileName } from "./util.js"
@@ -50,6 +51,42 @@ export function buildMixinRegistry(
 
     const registry: MixinRegistry = new Map()
 
+    // Per-file import maps, filtered to the names the registry resolves: every dependency
+    // name, plus a tracked required base (its ORIGIN is its import binding).
+    const importMaps            = new Map<string, ImportMap>()
+    const dependencyNamesByFile = new Map<string, Set<string>>()
+
+    for (const candidate of candidates) {
+        const names = dependencyNamesByFile.get(candidate.sourceFile.fileName) ?? new Set<string>()
+
+        for (const dependencyName of candidate.dependencyNames) {
+            names.add(dependencyName)
+        }
+
+        if (tracksRequiredBaseOrigin(candidate)) {
+            names.add(candidate.requiredBaseName)
+        }
+
+        dependencyNamesByFile.set(candidate.sourceFile.fileName, names)
+    }
+
+    const importMapOf = (sourceFile: ts.SourceFile): ImportMap => {
+        let importMap = importMaps.get(sourceFile.fileName)
+
+        if (importMap === undefined) {
+            importMap = buildImportedNameMap(
+                tsInstance,
+                sourceFile,
+                resolveModuleFileName,
+                getSourceFileFacts(tsInstance, sourceFile, resolvedOptions),
+                dependencyNamesByFile.get(sourceFile.fileName)
+            )
+            importMaps.set(sourceFile.fileName, importMap)
+        }
+
+        return importMap
+    }
+
     for (const candidate of candidates) {
         registry.set(registryKey(candidate.sourceFile.fileName, candidate.name), {
             fileName                  : candidate.sourceFile.fileName,
@@ -58,12 +95,16 @@ export function buildMixinRegistry(
             dependencies              : [],
             requiredBaseName          : candidate.requiredBaseName,
             requiredBaseIsPackageBase : candidate.requiredBaseIsPackageBase,
-            configProperties          : candidate.configProperties,
-            configRequiresArgument    : candidate.configRequiresArgument,
-            configAliasAvailable      : candidate.configAliasAvailable,
-            generic                   : candidate.generic,
-            configInventoryComplete   : candidate.configInventoryComplete,
-            configMetaAvailable       : candidate.configMetaAvailable
+            // Set at CREATION, before the barrel pass below clones entries.
+            requiredBaseOrigin        : tracksRequiredBaseOrigin(candidate)
+                ? requiredBaseOrigin(tsInstance, candidate, importMapOf(candidate.sourceFile), resolvedOptions)
+                : undefined,
+            configProperties        : candidate.configProperties,
+            configRequiresArgument  : candidate.configRequiresArgument,
+            configAliasAvailable    : candidate.configAliasAvailable,
+            generic                 : candidate.generic,
+            configInventoryComplete : candidate.configInventoryComplete,
+            configMetaAvailable     : candidate.configMetaAvailable
         })
 
         if (candidate.defaultExport) {
@@ -82,19 +123,6 @@ export function buildMixinRegistry(
     // (meta availability trimmed to what it forwards), so the alias route may import
     // from the barrel's own specifier; otherwise the shared entry keeps the fact route.
     addReExportAliasKeys(tsInstance, program, registry, barrelForwardingClone)
-
-    const importMaps            = new Map<string, ImportMap>()
-    const dependencyNamesByFile = new Map<string, Set<string>>()
-
-    for (const candidate of candidates) {
-        const names = dependencyNamesByFile.get(candidate.sourceFile.fileName) ?? new Set<string>()
-
-        for (const dependencyName of candidate.dependencyNames) {
-            names.add(dependencyName)
-        }
-
-        dependencyNamesByFile.set(candidate.sourceFile.fileName, names)
-    }
 
     // Registry keys a (possibly QUALIFIED) dependency name may resolve to, in priority
     // order: the same file, the named import binding, or — for a dotted `lib.Logger` —
@@ -127,18 +155,7 @@ export function buildMixinRegistry(
             continue
         }
 
-        let importMap = importMaps.get(fileName)
-
-        if (importMap === undefined) {
-            importMap = buildImportedNameMap(
-                tsInstance,
-                candidate.sourceFile,
-                resolveModuleFileName,
-                getSourceFileFacts(tsInstance, candidate.sourceFile, resolvedOptions),
-                dependencyNamesByFile.get(fileName)
-            )
-            importMaps.set(fileName, importMap)
-        }
+        const importMap = importMapOf(candidate.sourceFile)
 
         for (const dependencyName of candidate.dependencyNames) {
             const resolvedKey = dependencyCandidateKeys(fileName, dependencyName, importMap)
@@ -155,7 +172,69 @@ export function buildMixinRegistry(
         }
     }
 
+    // A `.d.ts` mixin's required base is only discovered in the loop above (the first
+    // heritage name that is not a mixin) — AFTER the barrel pass cloned the entry for a
+    // barrel that forwards its config alias. The clone shares `dependencies` by reference
+    // but copied `requiredBaseName` while it was still undefined: a consumer importing the
+    // mixin through such a barrel saw NO required base at all. Carry the discovery over.
+    for (const entry of registry.values()) {
+        if (entry.configAliasReExported === true) {
+            const declaring = registry.get(registryKey(entry.fileName, entry.name))
+
+            if (declaring !== undefined && declaring !== entry) {
+                entry.requiredBaseName = declaring.requiredBaseName
+            }
+        }
+    }
+
     return registry
+}
+
+// A SOURCE-FILE mixin with a non-package required base named by a plain identifier: the
+// base may be an import of the mixin's file, declared in a third module.
+function tracksRequiredBaseOrigin(
+    candidate: Candidate
+): candidate is Candidate & { requiredBaseName: string } {
+    return candidate.requiredBaseName !== undefined &&
+        !candidate.requiredBaseIsPackageBase &&
+        !candidate.declarationHeritage
+}
+
+// Where the mixin's file imports its required base from — see
+// `RegisteredMixin.requiredBaseOrigin`. Undefined when the base is not an import of the
+// file (declared locally: the mixin's own module is the right place to look), is reached
+// through a namespace binding, or lives in a declaration file reached by a RELATIVE path
+// (not spellable from another file by recomputing the path — the published specifier,
+// extension and all, is unknown).
+function requiredBaseOrigin(
+    tsInstance: TypeScript,
+    candidate: Candidate & { requiredBaseName: string },
+    importMap: ImportMap,
+    options: TransformOptions
+): RegisteredMixin["requiredBaseOrigin"] {
+    const binding = importMap.get(candidate.requiredBaseName)
+
+    if (binding === undefined || binding.namespace === true) {
+        return undefined
+    }
+
+    const specifier = getSourceFileFacts(tsInstance, candidate.sourceFile, options).imports
+        .find((importFacts) => importFacts.localNames.includes(candidate.requiredBaseName))
+        ?.specifier
+
+    if (specifier === undefined) {
+        return undefined
+    }
+
+    if (specifier.startsWith(".") && /\.d\.[cm]?ts$/.test(binding.resolvedFileName)) {
+        return undefined
+    }
+
+    return {
+        fileName     : binding.resolvedFileName,
+        exportedName : binding.importedName,
+        specifier
+    }
 }
 
 // Walks every module's `export ... from` re-exports and, for each re-exported symbol the

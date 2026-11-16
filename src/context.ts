@@ -98,6 +98,21 @@ function importedRequiredBaseRef(
         }
     }
 
+    // A published construction mixin whose base this file CANNOT import — the base lives
+    // in a module of the package that nothing reachable re-exports, and its path is
+    // package-internal. The mixin's own published testimony (`constructionEnabled`) says
+    // the base descends from the package `Base`, which IS always importable: it stands in
+    // as the type-level base, so the consumer is construction-enabled. Nothing is lost —
+    // the base's config keys ride the mixin's published `<Name>Config` / meta, its
+    // instance members the mixin's interface, its statics the mixin's statics; the
+    // runtime selects the REAL base through the required-base plan either way. An
+    // importable base keeps the precise route above.
+    if (registered.constructionEnabled === true &&
+        !crossFile.requiredBases.canImportBase(baseModule.resolvedFileName, baseModule.importedName)
+    ) {
+        return packageBaseRequiredBaseRef(packageName, fallbackLocalName)
+    }
+
     return {
         localName : fallbackLocalName,
         import    : {

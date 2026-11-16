@@ -66,29 +66,6 @@ so the per-class overhead and how it scales are both visible. Run it in the `rep
 not the dev-time cross-check. (Complements `bench/c3`, which times the linearization step on
 abstract integer graphs; this times real emitted classes end to end.)
 
-### A PUBLISHED mixin's third-module base is unreachable through a SUBPATH import (found 2026-11-16)
-
-Inside one program a mixin's required base is found wherever the mixin's file imports it from
-(§10.28). A published `.d.ts` mixin cannot use that route: its declaration reaches the base
-through a package-internal relative path (`import { Model } from "./model.js"`), and the consumer
-cannot spell that module — the package's `exports` map decides which subpaths exist, under which
-names. So for a `.d.ts` mixin the base is still looked for in the module the consumer imports the
-mixin FROM:
-
-```ts
-import { Tagged } from "lib"            // the barrel forwards Model too  -> works
-import { Tagged } from "lib/tagged"     // tagged.d.ts re-exports Model   -> works
-import { Tagged } from "lib/tagged"     // …it does not                  -> no `.new` on a consumer
-```
-
-In the last form `class Doc implements Tagged` is not construction-enabled (TS2339 on `Doc.new`,
-both planes; the runtime chain is correct). Workarounds: import through the barrel, re-export the
-base next to the mixin, or write `class Doc extends Model implements Tagged`.
-
-Fix direction: resolve the origin file (`model.d.ts`) back to an importable specifier by reading
-the package's `exports` map (or `typesVersions` / the main entry) — the reverse of module
-resolution, with a fallback to today's behavior when no subpath exposes it.
-
 ---
 
 ## Limitations (future tasks)

@@ -82,6 +82,14 @@ export type RegisteredMixin = {
     // published `.d.ts` reaches its base through package-internal paths a consumer cannot
     // spell, so it keeps the mixin-module route.
     requiredBaseOrigin?       : RequiredBaseOrigin,
+    // `.d.ts` mixins only: the PUBLISHED value carries the generated `"new"` member — the
+    // mixin is construction-enabled, whatever class its required base is. This is the
+    // mixin's own testimony that its base descends from the package `Base`, and it crosses
+    // the package boundary where the base itself may not: a consumer that cannot import
+    // the base (its module sits behind a package-internal path) takes the package `Base`
+    // as its type-level base instead, and the mixin's published config (see
+    // `importedRequiredBaseRef`).
+    constructionEnabled?      : boolean,
     configProperties          : ConfigProperty[],
     // `.d.ts` mixins only: the published `"new"(props: …)` parameter is REQUIRED. The
     // fact transport strips computed/symbol keys (unspellable here), so their

@@ -418,12 +418,20 @@ export function collectDeclarationFileMixinCandidates(
             const requiredBaseIsPackageBase = requiredBaseIdentifier !== undefined &&
                 isPackageBaseExpression(tsInstance, requiredBaseIdentifier, options, facts)
             const extendsNames              = interfaceExtendsNames(tsInstance, interfaces.get(declaration.name.text))
+            // The published value's OWN `"new"` member is generated for construction mixins
+            // only (a user-owned `static new` rides the factory statics, never the value
+            // literal) — the mixin's testimony that it is construction-enabled, independent
+            // of WHICH class its required base is: the package `Base` named in the marker, a
+            // user class descending from it, or nothing of its own (a mixin reaching `Base`
+            // through a mixin it applies).
+            const constructionEnabled = requiredBaseIsPackageBase ||
+                mixinValueNewMember(tsInstance, declaration.type) !== undefined
             // A construction mixin's published key inventory comes from its `<Name>ConfigMeta`
             // (names, optionality, computed keys, composed references — `readConfigMeta`).
             // The interface is the fallback only (a non-construction mixin, or an older emit
             // without the meta): it erases both the explicit-`public` convention and
             // initializer-implied optionality (every bare property signature reads required).
-            const meta = requiredBaseIsPackageBase
+            const meta = constructionEnabled
                 ? readConfigMeta(tsInstance, sourceFile, declaration.name.text, resolution)
                 : undefined
 
@@ -435,9 +443,10 @@ export function collectDeclarationFileMixinCandidates(
                     : extendsNames,
                 requiredBaseName : requiredBaseIsPackageBase ? requiredBaseIdentifier.text : undefined,
                 requiredBaseIsPackageBase,
+                constructionEnabled,
                 configProperties : meta?.properties ??
                     interfaceConfigProperties(tsInstance, interfaces.get(declaration.name.text)),
-                configRequiresArgument : requiredBaseIsPackageBase
+                configRequiresArgument : constructionEnabled
                     ? mixinValueNewRequiresArgument(tsInstance, declaration.type)
                     : undefined,
                 declarationHeritage     : true,

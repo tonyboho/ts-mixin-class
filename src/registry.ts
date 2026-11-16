@@ -99,6 +99,7 @@ export function buildMixinRegistry(
             requiredBaseOrigin        : tracksRequiredBaseOrigin(candidate)
                 ? requiredBaseOrigin(tsInstance, candidate, importMapOf(candidate.sourceFile), resolvedOptions)
                 : undefined,
+            constructionEnabled     : candidate.constructionEnabled,
             configProperties        : candidate.configProperties,
             configRequiresArgument  : candidate.configRequiresArgument,
             configAliasAvailable    : candidate.configAliasAvailable,
@@ -398,6 +399,8 @@ export type Candidate = {
     dependencyNames           : string[],
     requiredBaseName          : string | undefined,
     requiredBaseIsPackageBase : boolean,
+    // `.d.ts` mixins only — see `RegisteredMixin.constructionEnabled`.
+    constructionEnabled?      : boolean,
     configProperties          : ConfigProperty[],
     // `.d.ts` construction mixins only — see `RegisteredMixin.configRequiresArgument`.
     configRequiresArgument?   : boolean,

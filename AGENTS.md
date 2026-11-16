@@ -1036,7 +1036,32 @@ instance type) has its own rules:
      published declaration reaches its base through a package-internal relative path; which
      subpath (if any) exposes that module is the package's `exports` business, so the base is
      looked for in the module the consumer imports the mixin from (its barrel, or a re-export
-     next to the mixin). A subpath that does not forward the base stays a limit (TODO.md).
+     next to the mixin).
+   - **A published base that CANNOT be imported is not needed: the mixin testifies for it.** A
+     `.d.ts` construction mixin publishes its own `"new"` member, `<Name>Config` (the whole
+     accumulated config, the base's keys included) and `<Name>ConfigMeta` — whatever class its
+     base is. The declaration reader records that as `RegisteredMixin.constructionEnabled` (the
+     value literal's `"new"` member: generated for construction mixins only — a user-owned
+     `static new` rides the factory statics instead) and reads the meta for every such mixin,
+     not just a package-`Base` one. `importedRequiredBaseRef` then hands a consumer that fails
+     `canImportBase` the PACKAGE `Base` as its type-level base (`isPackageBase: true` on the
+     ref — always importable), so every gate downstream behaves as for `@mixin() M extends
+     Base`: the consumer, a consumer with its own constructor, a transitive mixin. Nothing is
+     lost at the type level — config keys ride the mixin's alias/meta, instance members its
+     interface, statics its statics bag — and the runtime selects the REAL base through the
+     required-base plan regardless. Two invariants ride on it: `registered.requiredBaseName`
+     stays the REAL name (the plan resolver uses it to find WHICH published heritage entry is
+     the base — only the per-file ref is swapped), and a package-`Base` ref is never
+     instantiated with the selected constraint's type arguments
+     (`isImportedPackageBaseRef` — the stood-in base may be generic, `Stored<T>`; `Base` is
+     not). An importable base keeps the precise route. Narrow remaining limit, by
+     construction: a published construction mixin whose author wrote its `static new` by hand
+     publishes no generated `"new"`, so it does not testify. *(Superseded, kept for context:
+     the reader used to trust construction only when the marker named the package `Base`
+     itself, and a consumer importing the mixin by a subpath that forwards no base got no
+     `.new`; reversing the package's `exports` map to spell the base's module was the
+     considered — and rejected — alternative: conditional exports, patterns and
+     `typesVersions` make it a second module resolver, for a base nobody needs to name.)*
    - **Set at entry CREATION.** The barrel pass (`addReExportAliasKeys`) CLONES an entry for a
      barrel that forwards the config alias; anything assigned to the declaring entry afterwards
      never reaches the clone. That is exactly how a `.d.ts` mixin's `requiredBaseName` — only

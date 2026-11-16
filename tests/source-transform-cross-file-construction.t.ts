@@ -845,6 +845,149 @@ it("a declaration (.d.ts) mixin whose base lives in another module of the packag
     }
 })
 
+// §10.29: the same published mixin imported by SUBPATH, where NOTHING the consumer imports
+// forwards the base (`lib/tagged` does not re-export `Model`, there is no barrel). The base
+// cannot be imported — its module sits behind a package-internal path — and it does not have
+// to be: the published mixin itself says it is construction-enabled (its own `"new"` member)
+// and carries the whole accumulated config (`<Name>Config` / `<Name>ConfigMeta`), so the
+// consumer takes the package `Base` as its type-level base and the mixin's published config.
+// The runtime picks the real base through the required-base plan, as always.
+it("a declaration (.d.ts) mixin whose base is NOT importable still makes its consumer construction-enabled", async (t: Test) => {
+    const packageFiles = await buildDeclarationPackage(t, "construction-lib", [
+        {
+            fileName : "model.ts",
+            text     : `
+                import { Base } from "ts-mixin-class/base"
+
+                export class Model extends Base {
+                    public id!: string = ""
+
+                    static kind(): string {
+                        return "model"
+                    }
+                }
+
+                export class Stored<T> extends Base {
+                    public item!: T
+                }
+            `
+        },
+        {
+            fileName : "tagged.ts",
+            text     : `
+                import { mixin } from "ts-mixin-class"
+                import { Model, Stored } from "./model.js"
+
+                @mixin()
+                export class Tagged extends Model {
+                    public tag: string = "untagged"
+                }
+
+                @mixin()
+                export class Versioned<T> extends Stored<T> {
+                    public version: number = 0
+                }
+            `
+        }
+    ])
+
+    const consumerText = `
+        import { mixin } from "ts-mixin-class"
+        import { Tagged, Versioned } from "construction-lib/tagged"
+
+        class Doc implements Tagged {
+            public title: string = ""
+        }
+
+        // An own constructor: construction still runs through .new.
+        class Counted implements Tagged {
+            public count: number = 0
+
+            constructor() {
+                this.count = 1
+            }
+        }
+
+        // A transitive mixin over the published one.
+        @mixin()
+        class Audited implements Tagged {
+            public author: string = ""
+        }
+
+        // A GENERIC unimportable base.
+        class Snapshot implements Versioned<Date> {
+            public label: string = ""
+        }
+
+        const doc = Doc.new({ id : "1", title : "t" })
+        const counted = Counted.new({ id : "2", count : 5 })
+        const audited = Audited.new({ id : "3", author : "me" })
+        const snapshot = Snapshot.new({ item : new Date(0), version : 2 })
+        const docConfig: DocConfig = { id : "4" }
+        const snapshotItem: Date = snapshot.item
+
+        function typeOnlyChecks(): void {
+            // @ts-expect-error the unimportable base's required key is enforced
+            Doc.new({ title : "t" })
+
+            // @ts-expect-error an unknown key is rejected
+            Doc.new({ id : "1", nope : 1 })
+
+            // @ts-expect-error direct new is banned — construction goes through .new
+            new Doc()
+
+            // @ts-expect-error …and enforced on the transitive mixin
+            Audited.new({ author : "me" })
+
+            // @ts-expect-error the generic base's required key is enforced
+            Snapshot.new({ label : "l" })
+
+            // @ts-expect-error …and typed by the use-site argument
+            Snapshot.new({ item : 5 })
+        }
+
+        void typeOnlyChecks
+        void [ docConfig, snapshotItem ]
+
+        console.log([
+            doc.id, doc.tag, doc.title, Doc.kind(), counted.id, counted.count,
+            audited.id, audited.author, snapshot.version, doc instanceof Tagged
+        ].join(" "))
+    `
+
+    for (const plane of [ "emit", "source view" ] as const) {
+        const fixture = await createTypeScriptFixture({
+            experimentalDecorators : false,
+            compilerOptions        : { noUnusedLocals: true, ...(plane === "source view" ? { noEmit: true } : {}) },
+            extraFiles             : packageFiles,
+            sourceFiles            : [ { fileName: "consumer.ts", text: consumerText } ]
+        })
+
+        try {
+            const result = await runCommand("node", [ tscBinary, "-p", fixture.tsconfigFile ], fixture.directory)
+
+            t.isStrict(
+                result.exitCode,
+                0,
+                `${plane}: consumers of a published mixin with an unimportable base construct through .new:\n${commandOutput(result)}`
+            )
+
+            if (plane === "emit") {
+                const run = await runCommand("node", [ path.join(fixture.directory, "dist", "consumer.js") ], fixture.directory)
+
+                t.isStrict(run.exitCode, 0, `the emitted program runs:\n${commandOutput(run)}`)
+                t.isStrict(
+                    run.stdout.trim(),
+                    "1 untagged t model 2 5 3 me 2 true",
+                    "the runtime selects the real base and applies the whole config"
+                )
+            }
+        } finally {
+            await fixture.dispose()
+        }
+    }
+})
+
 // An ordinary class that EXTENDS an imported `.d.ts` construction base (a plain
 // `class AppBase extends Base`, published as declarations) must be recognised as a
 // construction base too: the subclass gets its own `.new` aggregating the inherited

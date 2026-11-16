@@ -36,6 +36,14 @@ export function instantiatedRequiredBaseTypeOfRef(
     instantiation: RequiredBaseInstantiation | undefined,
     registerImport = true
 ): ts.ExpressionWithTypeArguments | undefined {
+    // The package `Base` is never generic and always expressible — whatever the selected
+    // constraint's own instantiation says. Load-bearing when `Base` STANDS IN for an
+    // unimportable published base (`importedRequiredBaseRef`): that base may be generic
+    // (`Stored<T>`), and its type arguments must not land on `Base`.
+    if (isImportedPackageBaseRef(ref)) {
+        return requiredBaseTypeOfRef(tsInstance, context, ref, allowImportedBase, registerImport)
+    }
+
     if (instantiation === undefined) {
         return undefined
     }
@@ -50,6 +58,10 @@ export function instantiatedRequiredBaseTypeOfRef(
         deepCloneNode(tsInstance, requiredBase.expression),
         instantiation.typeArguments
     )
+}
+
+function isImportedPackageBaseRef(ref: ResolvedMixinRef): boolean {
+    return ref.declaration === undefined && ref.requiredBase?.isPackageBase === true
 }
 
 export function firstRequiredBaseType(
@@ -72,6 +84,10 @@ export function firstRequiredBaseType(
         // Instantiate from the direct use site when the arguments are spelled out;
         // otherwise skip the ref — the runtime scan owns the base anyway (this fallback
         // only runs without a selected plan).
+        if (isImportedPackageBaseRef(ref)) {
+            return requiredBase
+        }
+
         if (ref.declaration === undefined) {
             const instantiation = context.crossFile?.requiredBases.importedBaseInstantiation(
                 ref.key,

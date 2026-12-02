@@ -1,6 +1,7 @@
 import type * as ts from "typescript"
 
 import { isInheritedConstructionBrandDiagnostic } from "./construction-brand.js"
+import { removeDuplicateConfigKeyDiagnostics } from "./construction-config-diagnostics.js"
 import { generatedStaticNewMarker } from "./construction-config.js"
 import { rewriteGeneratedNameDiagnostics } from "./diagnostic-name-rewrite.js"
 import { relocateCarrierDiagnostics } from "./diagnostic-carrier.js"
@@ -23,13 +24,63 @@ import type { PrintedSourceMapping, TypeScript } from "./util.js"
 // wrong line (a deal-breaker for CI). We keep the reprinted tree for emit, but stash
 // the printer's source map on each reprinted file and wrap the program's diagnostic
 // getters to translate every diagnostic position back to the real source. The
-// language-service / `--noEmit` path is position-preserving already and never reaches
-// this code.
+// language-service / `--noEmit` path is position-preserving and needs no position remap.
 
 // The remap is the same object shape the source-map composition reads (the two are the
 // twin consumers of the printer's `printed -> original` mappings) — one type, one lazy
 // `sortedMappings` cache, aliased here under the diagnostic-side name.
 type DiagnosticRemap = EmittedFileRemap
+
+// Internal Program entry points that TypeScript's builder uses instead of calling
+// Program.getSemanticDiagnostics. Its affected-file path caches the first result
+// and appends the second on every request.
+type BuilderDiagnosticProgram = ts.Program & {
+    getBindAndCheckDiagnostics? : (sourceFile: ts.SourceFile, cancellationToken?: ts.CancellationToken) => readonly ts.Diagnostic[],
+    getProgramDiagnostics?      : (sourceFile: ts.SourceFile) => readonly ts.Diagnostic[],
+    getBuildInfo?               : () => BuilderBuildInfo | undefined
+}
+
+const remappedDiagnostic = Symbol("ts-mixin-class remapped diagnostic")
+
+type BuilderBuildInfo = {
+    semanticDiagnosticsPerFile? : Array<number | [number, readonly BuildInfoDiagnostic[]]>
+}
+
+type BuildInfoDiagnostic = {
+    [remappedDiagnostic]? : true,
+    relatedInformation?   : readonly BuildInfoDiagnostic[]
+}
+
+function hasRemappedLocation(diagnostic: BuildInfoDiagnostic): boolean {
+    return diagnostic[remappedDiagnostic] === true || (diagnostic.relatedInformation?.some(hasRemappedLocation) ?? false)
+}
+
+// Build info only stores the path and offsets. After restart TypeScript resolves
+// that path to the checked (reprinted) file, which cannot interpret original offsets.
+// Keep the in-memory cache and ask the next process to recheck only those entries.
+function preserveBuildInfoDiagnosticCoordinates(program: BuilderDiagnosticProgram): void {
+    let readBuildInfo  = program.getBuildInfo
+    const getBuildInfo = (): BuilderBuildInfo | undefined => {
+        const info = readBuildInfo?.call(program)
+
+        if (info?.semanticDiagnosticsPerFile !== undefined) {
+            info.semanticDiagnosticsPerFile = info.semanticDiagnosticsPerFile.map((entry) =>
+                Array.isArray(entry) && entry[1].some(hasRemappedLocation) ? entry[0] : entry)
+        }
+
+        return info
+    }
+
+    // The builder installs this callback after the program transformer returns.
+    Object.defineProperty(program, "getBuildInfo", {
+        configurable : true,
+        enumerable   : true,
+        get          : () => readBuildInfo === undefined ? undefined : getBuildInfo,
+        set          : (read: BuilderDiagnosticProgram["getBuildInfo"]) => {
+            readBuildInfo = read
+        }
+    })
+}
 
 const diagnosticRemapKey = "__tsMixinClassDiagnosticRemap"
 
@@ -142,10 +193,11 @@ function remapDiagnostic<Diagnostic extends ts.Diagnostic | ts.DiagnosticRelated
 
     return {
         ...diagnostic,
-        file               : remap.originalSourceFile,
+        [remappedDiagnostic] : true,
+        file                 : remap.originalSourceFile,
         start,
         length,
-        relatedInformation : relatedInformation ?? (diagnostic as ts.Diagnostic).relatedInformation
+        relatedInformation   : relatedInformation ?? (diagnostic as ts.Diagnostic).relatedInformation
     }
 }
 
@@ -236,26 +288,42 @@ export function wrapProgramDiagnostics(
     // `generated-base-diagnostics.ts`. A diagnostic born on a source-view DIAGNOSTIC CARRIER
     // (a collision check) is moved onto the heritage span it reports about the same way —
     // `diagnostic-carrier.ts`.
-    const relocate = <Diagnostic extends ts.Diagnostic>(diagnostics: readonly Diagnostic[]): Diagnostic[] => {
+    const relocate        = <Diagnostic extends ts.Diagnostic>(diagnostics: readonly Diagnostic[]): Diagnostic[] => {
         return relocateCarrierDiagnostics(tsInstance, relocateGeneratedBaseDiagnostics(tsInstance, diagnostics))
     }
+    const processSemantic = (diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] => {
+        // Match TS2545 on the checked class before relocation or remapping changes its span.
+        const filtered  = diagnostics.filter((diagnostic) => !isInheritedConstructionBrandDiagnostic(tsInstance, program, diagnostic))
+        const relocated = relocate(filtered)
 
-    program.getSyntacticDiagnostics = (sourceFile, cancellationToken) => {
+        return rewriteNames(removeDuplicateConfigKeyDiagnostics(tsInstance, relocated, remapDiagnostics(tsInstance, relocated)))
+    }
+    const withNative = (diagnostics: ts.Diagnostic[], sourceFile: ts.SourceFile | undefined): ts.Diagnostic[] => {
+        return appendNativeDiagnostics(tsInstance, originalProgram, nativeDiagnostics, diagnostics, sourceFile)
+    }
+
+    const builderProgram             = program as BuilderDiagnosticProgram
+    const getBindAndCheckDiagnostics = builderProgram.getBindAndCheckDiagnostics?.bind(program)
+    const getProgramDiagnostics      = builderProgram.getProgramDiagnostics?.bind(program)
+
+    if (getBindAndCheckDiagnostics !== undefined && getProgramDiagnostics !== undefined) {
+        builderProgram.getBindAndCheckDiagnostics = (sourceFile, cancellationToken) =>
+            processSemantic(getBindAndCheckDiagnostics(sourceFile, cancellationToken))
+        // Native diagnostics are recomputed by the transformer for each program.
+        // Keep them out of the builder's binder/checker diagnostic cache.
+        builderProgram.getProgramDiagnostics = (sourceFile) =>
+            withNative(processSemantic(getProgramDiagnostics(sourceFile)), sourceFile)
+
+        if (compilerOptions.incremental || compilerOptions.composite) {
+            preserveBuildInfoDiagnosticCoordinates(builderProgram)
+        }
+    }
+
+    program.getSyntacticDiagnostics   = (sourceFile, cancellationToken) => {
         return remapDiagnostics(tsInstance, originalGetSyntactic(sourceFile, cancellationToken))
     }
-    program.getSemanticDiagnostics  = (sourceFile, cancellationToken) => {
-        const diagnostics = originalGetSemantic(sourceFile, cancellationToken).filter((diagnostic) =>
-            !isInheritedConstructionBrandDiagnostic(tsInstance, program, diagnostic))
-
-        // Author-time NATIVE diagnostics ride here alongside the (position-remapped) checker
-        // diagnostics, so they reach both `tsc` and tsserver through the one seam.
-        return appendNativeDiagnostics(
-            tsInstance,
-            originalProgram,
-            nativeDiagnostics,
-            rewriteNames(remapDiagnostics(tsInstance, relocate(diagnostics))),
-            sourceFile
-        )
+    program.getSemanticDiagnostics    = (sourceFile, cancellationToken) => {
+        return withNative(processSemantic(originalGetSemantic(sourceFile, cancellationToken)), sourceFile)
     }
     program.getDeclarationDiagnostics = (sourceFile, cancellationToken) => {
         return rewriteNames(remapDiagnostics(tsInstance, relocate(originalGetDeclaration(sourceFile, cancellationToken))))

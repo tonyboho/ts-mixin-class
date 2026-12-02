@@ -1,10 +1,11 @@
-import { writeFile } from "node:fs/promises"
+import { access, writeFile } from "node:fs/promises"
+import path from "node:path"
 
 import { it } from "@bryntum/siesta/nodejs.js"
 import type { Test } from "@bryntum/siesta/nodejs.js"
 
-import { createTypeScriptFixture, requiredFixtureSourceFile } from "./util.js"
-import { errorCount, startTscWatch } from "./tsc-watch-util.js"
+import { commandOutput, createTypeScriptFixture, requiredFixtureSourceFile, runCommand, trimIndent } from "./util.js"
+import { errorCount, startTscWatch, tscBin } from "./tsc-watch-util.js"
 
 // End-to-end watch-mode test: drive a REAL `tsc --watch` process over a fixture (not an
 // in-process program like `stress-edit`) and assert diagnostics stay correct across rebuilds.
@@ -17,7 +18,100 @@ import { errorCount, startTscWatch } from "./tsc-watch-util.js"
 // both the staleness (the break must surface) and the recovery (the revert must clear).
 //
 // The watch process (the package's own patched `tsc`, launched with `-w`) is driven through
-// `tsc-watch-util`; this file owns only the cross-file-mixin scenario.
+// `tsc-watch-util`.
+
+const brandedRegistration = trimIndent(`
+    import { mixin } from "ts-mixin-class"
+    import { Base } from "ts-mixin-class/base"
+
+    @mixin()
+    export class Atom extends Base {}
+
+    export function register<C extends typeof Atom>(model: C): C {
+        return class extends model {}
+    }
+`)
+
+it("filters branded TS2545 and remaps affected-file diagnostics in tsc --watch emit", async (t: Test) => {
+    const fixture = await createTypeScriptFixture({
+        experimentalDecorators : false,
+        sourceFiles            : [
+            { fileName: "model.ts", text: brandedRegistration },
+            { fileName: "other.ts", text: "export const version = 1" }
+        ]
+    })
+    const file    = requiredFixtureSourceFile(fixture.sourceFiles, "model.ts")
+    const watch   = startTscWatch(fixture.directory, fixture.tsconfigFile, { emit: true })
+
+    try {
+        const initial = await watch.waitForBuild()
+
+        t.is(errorCount(initial), 0, `the initial watched emit accepts the branded constructor\n${initial}`)
+
+        await writeFile(file, `${brandedRegistration}\nexport const count: number = "wrong"\n`)
+
+        const afterEdit = await watch.waitForBuild()
+
+        t.is(errorCount(afterEdit), 1, `the affected file contributes one error\n${afterEdit}`)
+        t.match(afterEdit, /^model\.ts\(10,14\): error TS2322:/m, "the error points to count in the original source")
+
+        await writeFile(file, brandedRegistration)
+
+        const restored = await watch.waitForBuild()
+
+        t.is(errorCount(restored), 0, `removing the erroneous assignment clears the watch diagnostics\n${restored}`)
+
+        await writeFile(file, `${brandedRegistration}\n${trimIndent(`
+            class Plain {
+                constructor(id: string) {}
+            }
+            function invalid<C extends typeof Plain>(model: C) {
+                return class extends model {}
+            }
+        `)}\n`)
+
+        const invalid = await watch.waitForBuild()
+
+        t.is(errorCount(invalid), 1, `a user-written constructor still makes that subclass invalid\n${invalid}`)
+        t.match(invalid, /^model\.ts\(14,12\): error TS2545:/m, "the genuine TS2545 retains its source position")
+
+        await writeFile(requiredFixtureSourceFile(fixture.sourceFiles, "other.ts"), "export const version = 2")
+
+        const cached = await watch.waitForBuild()
+
+        t.is(errorCount(cached), 1, `an unrelated edit keeps the cached error\n${cached}`)
+        t.match(cached, /^model\.ts\(14,12\): error TS2545:/m, "cached diagnostics still use the original file")
+    } finally {
+        watch.dispose()
+        await fixture.dispose()
+    }
+})
+
+it("remaps diagnostics after restarting a compiler with existing build info", async (t: Test) => {
+    const fixture = await createTypeScriptFixture({
+        experimentalDecorators : false,
+        compilerOptions        : { incremental: true, tsBuildInfoFile: "dist/model.tsbuildinfo" },
+        sourceFiles            : [ {
+            fileName : "model.ts",
+            text     : `${brandedRegistration}\nexport const count: number = "wrong"\n`
+        } ]
+    })
+
+    try {
+        for (const phase of [ "first build", "restart" ]) {
+            const result = await runCommand("node", [ tscBin, "-p", fixture.tsconfigFile, "--pretty", "false" ], fixture.directory)
+            const errors = result.stdout.trim().split("\n")
+
+            t.equal(result.exitCode, 2, `${phase} reports only the assignment error\n${commandOutput(result)}`)
+            t.equal(errors.length, 1, `${phase} reports one diagnostic`)
+            t.match(errors[0], /^model\.ts\(10,14\): error TS2322:/, `${phase} points to count in the source`)
+
+            await access(path.join(fixture.directory, "dist/model.tsbuildinfo"))
+        }
+    } finally {
+        await fixture.dispose()
+    }
+})
 
 // A `@mixin` exposing one method; the method name is parameterized so we can rename it under
 // watch to break (and then restore) the consumer that calls it.
@@ -166,7 +260,7 @@ const constructionMixin = ({ construction, extra, scoreType, titleType }: Constr
         public title!: ${titleType} = ${titleType === "string" ? '""' : "0"}
         ${extra ? "public extra!: boolean = false" : ""}
 
-        private scoreValue: number = 0
+        scoreValue: number = 0
 
         public get score(): number {
             return this.scoreValue

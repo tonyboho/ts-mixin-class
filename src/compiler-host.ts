@@ -1,4 +1,5 @@
 import type * as ts from "typescript"
+import { recordGeneratedConfigAliasOrigins } from "./construction-config-diagnostics.js"
 import { attachDiagnosticRemap } from "./emit-diagnostic-remap.js"
 import {
     type CrossFileContext,
@@ -156,7 +157,12 @@ export function createMixinClassCompilerHost(
                 // Remember how to translate diagnostics computed over this reprinted text
                 // back to the real source, so the program wrapper can fix emit-path line
                 // numbers without touching the (runtime-correct) reprinted tree.
-                attachDiagnosticRemap(printedSourceFile, sourceFile, printed.mappings)
+                // The original Program's file also carries the resolved path used by
+                // the builder to serialize diagnostic locations into .tsbuildinfo.
+                const diagnosticSourceFile = layeredSourceFile?.text === sourceFile.text ? layeredSourceFile : sourceFile
+
+                attachDiagnosticRemap(printedSourceFile, diagnosticSourceFile, printed.mappings)
+                recordGeneratedConfigAliasOrigins(tsInstance, printedSourceFile, transformedSourceFile.statements, printedSourceFile.statements)
 
                 setCachedSourceFile(sourceCache, sourceFile, cacheKey, printedSourceFile)
 

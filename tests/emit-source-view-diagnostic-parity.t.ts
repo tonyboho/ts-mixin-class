@@ -168,6 +168,45 @@ function lineOf(text: string, needle: string): number {
     return text.split("\n").findIndex((line) => line.includes(needle)) + 1
 }
 
+it("reports an unresolved computed config key only at its source references", async (t: Test) => {
+    const source = `import { Base } from "ts-mixin-class"
+
+export const renamedRankKey: unique symbol = Symbol("rankKey")
+
+export class Ranked extends Base {
+    public value!: string
+    public [rankKey]!: number
+}
+
+export type UserConfig = typeof rankKey
+`
+    const fixture = await createTypeScriptFixture({
+        experimentalDecorators : false,
+        sourceFiles            : [ { fileName: "source.ts", text: source } ]
+    })
+    const tsc     = path.join(packageRoot, "node_modules", "typescript", "bin", "tsc")
+
+    try {
+        for (const extraArgs of [ [], [ "--noEmit" ] ]) {
+            const result      = await runCommand("node", [ tsc, "-p", fixture.tsconfigFile, ...extraArgs ], fixture.directory)
+            const output      = commandOutput(result)
+            const diagnostics = output.match(/source\.ts\(\d+,\d+\): error TS\d+: .+/g)
+
+            t.equal(result.exitCode, 2, "unresolved keys still fail compilation")
+            t.equal(
+                diagnostics,
+                [
+                    "source.ts(7,13): error TS2304: Cannot find name 'rankKey'.",
+                    "source.ts(10,33): error TS2304: Cannot find name 'rankKey'."
+                ],
+                output
+            )
+        }
+    } finally {
+        await fixture.dispose()
+    }
+})
+
 const badBareLine   = lineOf(disabledConstructionText, "badBare")
 const badConfigLine = lineOf(disabledConstructionText, "badConfig")
 const okManualLine  = lineOf(disabledConstructionText, "okManual")

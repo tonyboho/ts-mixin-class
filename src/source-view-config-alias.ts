@@ -1,5 +1,6 @@
 import type * as ts from "typescript"
 
+import { generatedConfigAliasOwner, recordGeneratedConfigAliasOrigins } from "./construction-config-diagnostics.js"
 import { collapseSubtreeTextRange } from "./text-range.js"
 import { deepCloneNode, scriptKindFromFileName } from "./util.js"
 import type { TypeScript } from "./util.js"
@@ -11,8 +12,7 @@ function isGeneratedConfigAlias(
     tsInstance: TypeScript,
     statement: ts.Statement
 ): statement is ts.TypeAliasDeclaration {
-    return tsInstance.isTypeAliasDeclaration(statement) &&
-        tsInstance.isClassDeclaration(tsInstance.getOriginalNode(statement))
+    return tsInstance.isTypeAliasDeclaration(statement) && generatedConfigAliasOwner(tsInstance, statement) !== undefined
 }
 
 // [PROTOTYPE] Source view preserves the original file text, so a generated `<Name>Config`
@@ -85,6 +85,7 @@ export function appendGeneratedConfigAliasesAsRealText(
     mutable.lineMap = undefined
     tsInstance.setTextRange(mutable.endOfFileToken, { pos: combinedText.length, end: combinedText.length })
     mutable.statements = grafted
+    recordGeneratedConfigAliasOrigins(tsInstance, transformed, aliases, realAliases)
 
     return transformed
 }

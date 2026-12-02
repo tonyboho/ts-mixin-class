@@ -931,6 +931,10 @@ instance type) has its own rules:
        and breaks stress parity, so it must be a REAL position (like the `static new` members).
    `positionConstructionConfigAlias` also sets the alias's `.original` (the class), which the append
    step reads to detect it.
+   Both reparses retain that ownership in `construction-config-diagnostics.ts`. When a computed
+   config name is unresolved, its generated `typeof` key or computed member can repeat the
+   checker's error at the closing brace (emit) or past EOF (source view). Drop the repeat only
+   when the same diagnostic is already attached to the owning class's source computed member.
    - **Superseded (kept for context):** a third constraint once forced a real *in-tree* position. The
      alias is source-referenced (`initialize(config?: <Name>Config)`) and its `.original` (the class)
      escapes into the unbound source-view clone, so a real position let
@@ -1117,6 +1121,16 @@ back to the nearest preceding entry (still line-accurate). Guards:
 diagnostic breakdown). A filtered audit over all 1273 non-heritage/non-base perturbations found 0
 line drifts and 0 column mismatches. Do **not** fix this by changing which tree emit uses — both
 alternatives were proven to break (runtime JS / invented diagnostics).
+
+**Builder diagnostics.** The affected-file loop caches `Program.getBindAndCheckDiagnostics`
+and appends `Program.getProgramDiagnostics` for each request. Both go through the same semantic
+processing as the public getter, including the inherited-constructor TS2545 filter before remapping.
+Native transformer diagnostics are appended only to the uncached program half. In-memory cached
+diagnostics keep their original source file. `.tsbuildinfo` would reattach saved offsets to the
+checked tree, so an entry with remapped locations is recorded as needing a recheck on restart.
+`tsc-watch.t.ts` exercises initial, affected, cached, and restarted diagnostics.
+**Superseded (kept for context):** wrapping only the public semantic getter worked for one-shot
+and editor checks, but let watch report raw checker messages and reprinted positions.
 
 **Name rewrite at the same seam** (`diagnostic-name-rewrite.ts`): checker messages that embed a
 base-class NAME show generated artifacts after the transform — `'__X$base'` on emit; in source

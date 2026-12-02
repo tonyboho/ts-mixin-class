@@ -23,7 +23,6 @@ export const constructionBrandParameterName = "use_the_static_new_factory"
 // `super(...)` call keeps working even when the base is itself a branded construction
 // class (whose `typeof Base` construct would otherwise require the brand argument).
 export type ConstructionBrand = {
-    consumerName            : string,
     branded                 : boolean,
     // Also omit the inherited `static new` from the base-statics head: set when this
     // class's `.new` parameter is REQUIRED while the provably-empty base's `.new` takes
@@ -137,7 +136,7 @@ function constructionConstructSignatureType(
             undefined,
             constructionBrandParameterName,
             undefined,
-            constructorBrandType(tsInstance, construction.consumerName)
+            constructorBrandType(tsInstance)
         )
         : factory.createParameterDeclaration(
             undefined,
@@ -156,11 +155,10 @@ function constructionConstructSignatureType(
 // the disabled-`new` message and behaviour are identical across the mixin and consumer planes.
 export function brandedConstructSignatureType(
     tsInstance: TypeScript,
-    name: string,
     returnType: ts.TypeNode,
     typeParameters?: readonly ts.TypeParameterDeclaration[]
 ): ts.TypeNode {
-    return constructionConstructSignatureType(tsInstance, { consumerName: name, branded: true }, returnType, typeParameters)
+    return constructionConstructSignatureType(tsInstance, { branded: true }, returnType, typeParameters)
 }
 
 // Prepend a poisoned, REQUIRED first parameter to a class's own constructor so an external
@@ -175,8 +173,7 @@ export function brandedConstructSignatureType(
 // and the inserted parameter would drift the constructor body's navigation.
 export function brandConstructorParameter(
     tsInstance: TypeScript,
-    members: ts.NodeArray<ts.ClassElement>,
-    className: string
+    members: ts.NodeArray<ts.ClassElement>
 ): ts.NodeArray<ts.ClassElement> {
     const factory = tsInstance.factory
     let changed   = false
@@ -197,7 +194,7 @@ export function brandConstructorParameter(
                     undefined,
                     constructionBrandParameterName,
                     undefined,
-                    constructorBrandType(tsInstance, className)
+                    constructorBrandType(tsInstance)
                 ),
                 ...member.parameters
             ],
@@ -210,16 +207,14 @@ export function brandConstructorParameter(
         : members
 }
 
-function constructorBrandType(tsInstance: TypeScript, consumerName: string): ts.TypeNode {
+function constructorBrandType(tsInstance: TypeScript): ts.TypeNode {
     const factory = tsInstance.factory
-    const message =
-        `Use \`${consumerName}.new({ ... })\` to construct - ` +
-        `direct \`new ${consumerName}(...)\` is disabled; construction runs through the generated static \`new\` factory`
 
+    // A single property key keeps the constructor parameter structurally compatible across classes.
     return factory.createTypeLiteralNode([
         factory.createPropertySignature(
             [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
-            factory.createStringLiteral(message),
+            factory.createStringLiteral("Direct construction is disabled. Use the static .new() factory."),
             undefined,
             factory.createKeywordTypeNode(tsInstance.SyntaxKind.NeverKeyword)
         )

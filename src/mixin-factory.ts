@@ -400,7 +400,6 @@ export function createMixinValueCastType(
         const constructSignature = constructionNewType !== undefined
             ? factory.createParenthesizedType(brandedConstructSignatureType(
                 tsInstance,
-                ref.className,
                 instanceType,
                 typeParameters.map((typeParameter) => stripVarianceAnnotations(tsInstance, typeParameter))
             ))
@@ -452,7 +451,7 @@ export function createMixinValueCastType(
             // The mixin's own static `.new` comes first so it wins over the `Base.new` inherited
             // through the value, and the branded construct poisons `new Mixin(...)`.
             constructionNewType,
-            brandedConstructSignatureType(tsInstance, ref.className, instanceType),
+            brandedConstructSignatureType(tsInstance, instanceType),
             factory.createTypeReferenceNode(constructionMixinClassValueLocalName, [
                 instanceType,
                 factory.createTypeQueryNode(factory.createIdentifier(ref.localFactoryName)),

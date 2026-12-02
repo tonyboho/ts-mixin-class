@@ -376,7 +376,7 @@ export function expandConsumerClass(
     // emit absorbs via its diagnostic remap but position-preserving source view cannot — so in the
     // IDE a with-constructor consumer is left un-banned, and the build (`tsc`) is what catches it.
     const brandedConsumerSource    = !options.sourceView && isConstructionConsumer && hasOwnConstructor && declaration.name !== undefined
-        ? brandConstructorParameter(tsInstance, declaration.members, declaration.name.text)
+        ? brandConstructorParameter(tsInstance, declaration.members)
         : declaration.members
     const consumerMembersWithSuper = addSyntheticSuperCallToConstructors(
         tsInstance,
@@ -434,7 +434,7 @@ export function expandConsumerClass(
                 linearized,
                 updatedConsumerMembers,
                 isConstructionConsumer
-                    ? { consumerName: expansion.name, branded: brandsConstruction, omitInheritedStaticNew: construction.dropInheritedStaticNew }
+                    ? { branded: brandsConstruction, omitInheritedStaticNew: construction.dropInheritedStaticNew }
                     : undefined
             ),
             // The fast path's intersection cast silently absorbs incompatible same-named
@@ -508,7 +508,7 @@ export function expandConsumerClass(
             linearized,
             options,
             isConstructionConsumer
-                ? { consumerName: expansion.name, branded: brandsConstruction, omitInheritedStaticNew: construction.dropInheritedStaticNew }
+                ? { branded: brandsConstruction, omitInheritedStaticNew: construction.dropInheritedStaticNew }
                 : undefined,
             linearizationPlan,
             requiredBasePlan

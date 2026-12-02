@@ -200,7 +200,7 @@ it("disables direct `new` on construction classes with a descriptive error in em
 
             t.match(
                 output,
-                "construction runs through the generated static `new` factory",
+                "Direct construction is disabled. Use the static .new() factory.",
                 `the TS2353 error should carry the descriptive guidance message\n${output}`
             )
 

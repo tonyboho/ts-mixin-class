@@ -112,7 +112,6 @@ function brandedConstructionHeritageClauses(
     const brandedClause = brandedConstructionBaseHeritage(
         tsInstance,
         extendsType,
-        declaration.name.text,
         options,
         dropInheritedStaticNew
     )
@@ -140,7 +139,6 @@ function brandedConstructionHeritageClauses(
 function brandedConstructionBaseHeritage(
     tsInstance: TypeScript,
     extendsType: ts.ExpressionWithTypeArguments,
-    consumerName: string,
     options: TransformOptions,
     dropInheritedStaticNew: boolean
 ): ts.HeritageClause {
@@ -150,7 +148,7 @@ function brandedConstructionBaseHeritage(
     const castType       = constructionHeadType(
         tsInstance,
         expressionToEntityName(tsInstance, extendsType.expression),
-        { consumerName, branded: true, omitInheritedStaticNew: dropInheritedStaticNew },
+        { branded: true, omitInheritedStaticNew: dropInheritedStaticNew },
         heritageTypeToTypeReference(tsInstance, extendsType)
     )
     const innerAs        = factory.createAsExpression(

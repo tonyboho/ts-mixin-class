@@ -256,7 +256,7 @@ export function expandSourceViewMixinClass(
             requiredBase,
             declaration.typeParameters,
             isConstructionMixin
-                ? { consumerName: declaration.name.text, branded: brandConstructionBase, omitInheritedStaticNew: construction.dropInheritedStaticNew }
+                ? { branded: brandConstructionBase, omitInheritedStaticNew: construction.dropInheritedStaticNew }
                 : undefined,
             [ createRuntimeMixinClassType(tsInstance, declaration) ]
         )
@@ -366,7 +366,7 @@ function createSourceViewMixinMetadataBase(
     // parity with the emit value cast; a base-less / custom-required-base mixin keeps the permissive
     // head, so its direct `new` stays allowed.
     const construction = isConstructionMixin && declaration.name !== undefined
-        ? { consumerName: declaration.name.text, branded: true, omitInheritedStaticNew: dropInheritedStaticNew }
+        ? { branded: true, omitInheritedStaticNew: dropInheritedStaticNew }
         : undefined
     // Without an explicit base there is no statics head to brand — the poisoned construct
     // stands alone. The instance type flows through the `$base` interface, so the construct
@@ -376,7 +376,6 @@ function createSourceViewMixinMetadataBase(
             ? factory.createTypeReferenceNode(anyConstructorLocalName, undefined)
             : brandedConstructSignatureType(
                 tsInstance,
-                construction.consumerName,
                 factory.createKeywordTypeNode(tsInstance.SyntaxKind.ObjectKeyword)
             )
         : createSourceViewConsumerBaseHeadType(tsInstance, requiredBase, undefined, undefined, construction)

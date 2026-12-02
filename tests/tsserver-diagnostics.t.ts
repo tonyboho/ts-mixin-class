@@ -259,12 +259,14 @@ it("tsserver semantic diagnostics report mixin transform type errors", async (t:
 const disabledConstructionText = trimIndent(`
     import { Base } from "ts-mixin-class/base"
 
-    class Model extends Base {
-        id: string = ""
+    class Entity extends Base {
+        public id!: string
     }
 
-    export const ok  = Model.new({ id : "x" })
-    export const bad = new Model({ id : "x" })
+    class Task extends Entity {}
+
+    export const ok  = Task.new({ id : "a" })
+    export const bad = new Task({ id : "a" })
 `)
 
 it("tsserver semantic diagnostics disable direct construction with a descriptive message", async (t: Test) => {
@@ -287,12 +289,9 @@ it("tsserver semantic diagnostics disable direct construction with a descriptive
         )
         const messages    = diagnostics.map((diagnostic) => diagnostic.text ?? diagnostic.message ?? "").join("\n")
 
-        assertDiagnosticParts(t, messages, [
-            "direct `new Model(...)` is disabled",
-            "construction runs through the generated static `new` factory"
-        ])
-
-        t.notMatch(messages, "Model.new({ id", "the static `new` factory call must not be flagged")
+        t.equal(diagnostics.length, 1, "only the direct constructor call is rejected")
+        t.equal(diagnostics[0]?.code, 2353, "the direct constructor call rejects the config object")
+        t.match(messages, "Direct construction is disabled. Use the static .new() factory.")
     } finally {
         await fixture.dispose()
     }

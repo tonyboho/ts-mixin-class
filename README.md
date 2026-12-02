@@ -358,9 +358,8 @@ const model = Model.new()
 After opting in, calling the native constructor of the class directly with `new` will generate a type error. It is a compile-time-only guard — a descriptive type error points back to the static factory:
 
 ```ts
-// Error: Use `Model.new({ ... })` to construct - direct `new Model(...)` is disabled;
-// construction runs through the generated static `new` factory.
-new Model()
+// Direct construction is disabled. Use the static .new() factory.
+new Model({})
 ```
 
 ### Config of the class

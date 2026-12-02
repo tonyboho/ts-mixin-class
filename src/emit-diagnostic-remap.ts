@@ -3,6 +3,7 @@ import type * as ts from "typescript"
 import { isInheritedConstructionBrandDiagnostic } from "./construction-brand.js"
 import { removeDuplicateConfigKeyDiagnostics } from "./construction-config-diagnostics.js"
 import { generatedStaticNewMarker } from "./construction-config.js"
+import { rewriteConstructionFactoryComparison } from "./construction-factory-diagnostics.js"
 import { rewriteGeneratedNameDiagnostics } from "./diagnostic-name-rewrite.js"
 import { relocateCarrierDiagnostics } from "./diagnostic-carrier.js"
 import { relocateGeneratedBaseDiagnostics } from "./generated-base-diagnostics.js"
@@ -294,7 +295,9 @@ export function wrapProgramDiagnostics(
     const processSemantic = (diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] => {
         // Match TS2545 on the checked class before relocation or remapping changes its span.
         const filtered  = diagnostics.filter((diagnostic) => !isInheritedConstructionBrandDiagnostic(tsInstance, program, diagnostic))
-        const relocated = relocate(filtered)
+        const relocated = relocate(filtered.map((diagnostic) => diagnosticRemapOf(diagnostic.file) === undefined
+            ? rewriteConstructionFactoryComparison(tsInstance, program, diagnostic)
+            : diagnostic))
 
         return rewriteNames(removeDuplicateConfigKeyDiagnostics(tsInstance, relocated, remapDiagnostics(tsInstance, relocated)))
     }

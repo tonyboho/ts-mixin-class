@@ -73,13 +73,34 @@ export function isInheritedConstructionBrandDiagnostic(
     const parameter = signatures[0].parameters[0]
     const declared  = parameter.valueDeclaration
 
-    if (parameter.name !== constructionBrandParameterName ||
-        declared === undefined || !tsInstance.isParameter(declared) ||
-        declared.questionToken !== undefined || declared.initializer !== undefined || declared.dotDotDotToken !== undefined) {
+    if (declared === undefined || !tsInstance.isParameter(declared) ||
+        declared.questionToken !== undefined || declared.initializer !== undefined) {
         return false
     }
 
-    const properties = checker.getPropertiesOfType(checker.getTypeOfSymbol(parameter))
+    let argumentType = checker.getTypeOfSymbol(parameter)
+
+    if (declared.dotDotDotToken !== undefined) {
+        // ConstructorWithoutFactory reuses the branded signature via ConstructorParameters.
+        // The rest tuple must still describe the same single required, named parameter.
+        if (!checker.isTupleType(argumentType)) {
+            return false
+        }
+
+        const tuple = argumentType as ts.TupleTypeReference
+        const label = tuple.target.labeledElementDeclarations?.[0]?.name
+
+        if (tuple.target.elementFlags.length !== 1 || tuple.target.elementFlags[0] !== tsInstance.ElementFlags.Required ||
+            label === undefined || !tsInstance.isIdentifier(label) || label.text !== constructionBrandParameterName) {
+            return false
+        }
+
+        argumentType = checker.getTypeArguments(tuple)[0]
+    } else if (parameter.name !== constructionBrandParameterName) {
+        return false
+    }
+
+    const properties = checker.getPropertiesOfType(argumentType)
     const marker     = properties[0]
     const property   = marker?.valueDeclaration
 

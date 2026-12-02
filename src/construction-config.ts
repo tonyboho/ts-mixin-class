@@ -1,4 +1,5 @@
 import type * as ts from "typescript"
+import { sourceViewFactories } from "./construction-factory-diagnostics.js"
 import {
     intersectionOrSingle,
     MixinTransformError,
@@ -189,6 +190,10 @@ export function createConstructionMembers(
             // per-overload range for the checker's overload-adjacency check.)
             if (tsInstance.isMethodDeclaration(pinned) && tsInstance.isIdentifier(pinned.name)) {
                 preserveTextRange(tsInstance, pinned.name, overloadRange(0))
+
+                if (pinned.body === undefined) {
+                    sourceViewFactories.add(pinned)
+                }
             }
 
             return pinned

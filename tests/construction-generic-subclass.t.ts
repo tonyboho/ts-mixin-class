@@ -8,6 +8,7 @@ import { commandOutput, createTypeScriptFixture, packageRoot, requiredFixtureSou
 
 const sourceText = trimIndent(`
     import { mixin } from "ts-mixin-class"
+    import type { ConstructorWithoutFactory } from "ts-mixin-class"
     import { Base } from "ts-mixin-class/base"
 
     @mixin()
@@ -42,6 +43,10 @@ const sourceText = trimIndent(`
         return class extends model {} // plain constructor
     }
 
+    function registerPlainTuple<C extends ConstructorWithoutFactory<typeof Plain>>(model: C) {
+        return class extends model {} // plain constructor tuple
+    }
+
     class Lookalike {
         constructor(use_the_static_new_factory: { readonly other: never }) {}
     }
@@ -71,6 +76,7 @@ it("suppresses TS2545 only for an inherited construction brand", async (t: Test)
     const tsc      = path.join(packageRoot, "node_modules", "typescript", "bin", "tsc")
     const expected = [
         [ "plain constructor", 2545 ],
+        [ "plain constructor tuple", 2545 ],
         [ "user parameter", 2545 ],
         [ "explicit constructor", 2545 ],
         [ "direct construction", 2353 ]

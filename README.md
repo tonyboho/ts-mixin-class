@@ -362,6 +362,26 @@ After opting in, calling the native constructor of the class directly with `new`
 new Model({})
 ```
 
+When registering a mixin constructor with a subclass-specific factory config, use
+`ConstructorWithoutFactory<typeof Parent>` as the constraint and return the inferred class type.
+The constraint lets the registration extend the class and use its other statics. The returned
+constructor keeps its own `.new(config)` signature, including generic parameters and required keys.
+
+```ts
+import type { ConstructorWithoutFactory } from "ts-mixin-class"
+
+function register<C extends ConstructorWithoutFactory<typeof Atom>>(ctor: C): C {
+    return class extends ctor {}
+}
+
+const RegisteredBox = register(Box)
+const box = RegisteredBox.new<number>({ value: 1 })
+```
+
+A `typeof Atom` constraint exposes `Atom.new()` inside registration, including the no-argument call.
+When exporting the registered constructor from another module with declaration emit enabled,
+give the binding a nameable type, for example `export const RegisteredBox: typeof Box = register(Box)`.
+
 ### Config of the class
 
 The static `new` constructor accepts a single object argument - a config for the instance.

@@ -426,6 +426,9 @@ Violating any of these produces confusing tsserver errors or crashes.
     source-view plane (no reprint) the only way to display a generated name is to give it REAL
     matching text the checker can read. (Emit is immune: it reprints real text and reparses.) The
     construction config alias depends on this — its current realization is Construction invariant #10.
+    For direct factory compatibility errors, `construction-factory-diagnostics.ts` uses the
+    generated overload's checked symbols to recover `new` and its type parameter names in the
+    diagnostic display. It keeps the bound nodes and their ranges in place for tsserver.
 
 10a. **The PRINTER also reads literal text from source positions — synthesize before printing a
     collapsed subtree.** `getLiteralTextOfNode` prints a non-synthesized (`pos >= 0`) literal by

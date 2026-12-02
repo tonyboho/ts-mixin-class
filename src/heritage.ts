@@ -58,7 +58,7 @@ export function requiredBaseIdentifierName(
 
 export function extendsClause(
     tsInstance: TypeScript,
-    declaration: ts.ClassDeclaration
+    declaration: ts.ClassLikeDeclaration
 ): ts.HeritageClause | undefined {
     return declaration.heritageClauses?.find((heritageClause) => {
         return heritageClause.token === tsInstance.SyntaxKind.ExtendsKeyword

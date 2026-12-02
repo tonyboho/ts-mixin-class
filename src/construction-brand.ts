@@ -1,5 +1,7 @@
 import type * as ts from "typescript"
+import { extendsClause } from "./heritage.js"
 import { preserveTextRange } from "./text-range.js"
+import { hasModifier } from "./util.js"
 import type { TypeScript } from "./util.js"
 
 // The construction "brand": the poisoned (or permissive) construct signature that makes a
@@ -14,6 +16,79 @@ import type { TypeScript } from "./util.js"
 // package) may never mention the transformer package itself, so the registry's cheap
 // text prefilter admits declaration files by this generated invariant too.
 export const constructionBrandParameterName = "use_the_static_new_factory"
+const constructionBrandPropertyName = "Direct construction is disabled. Use the static .new() factory."
+// The earlier emitted marker used the class name twice in its guidance property.
+const legacyConstructionBrandPropertyName = new RegExp(
+    /^Use `([^`]+)\.new\(\{ \.\.\. \}\)` to construct - direct `new \1\(\.\.\.\)` is disabled; /.source +
+    /construction runs through the generated static `new` factory$/.source
+)
+
+// TS2545 is attached to the class name (or the class token of an anonymous expression).
+// Resolve it in the checked tree, while its position still refers to that tree.
+function classAtMixinConstructorDiagnostic(
+    tsInstance: TypeScript,
+    file: ts.SourceFile,
+    start: number
+): ts.ClassLikeDeclaration | undefined {
+    const visit = (node: ts.Node): ts.ClassLikeDeclaration | undefined => {
+        if (start < node.pos || start >= node.end) {
+            return undefined
+        }
+
+        if (tsInstance.isClassLike(node) && (node.name ?? node).getStart(file) === start) {
+            return node
+        }
+
+        return tsInstance.forEachChild(node, visit)
+    }
+
+    return visit(file)
+}
+
+export function isInheritedConstructionBrandDiagnostic(
+    tsInstance: TypeScript,
+    program: ts.Program,
+    diagnostic: ts.Diagnostic
+): boolean {
+    if (diagnostic.code !== 2545 || diagnostic.file === undefined || diagnostic.start === undefined) {
+        return false
+    }
+
+    const subclass = classAtMixinConstructorDiagnostic(tsInstance, diagnostic.file, diagnostic.start)
+    const base     = subclass === undefined ? undefined : extendsClause(tsInstance, subclass)?.types[0]
+
+    if (base === undefined || subclass === undefined ||
+        subclass.members.some((member) => tsInstance.isConstructorDeclaration(member))) {
+        return false
+    }
+
+    const checker    = program.getTypeChecker()
+    const constraint = checker.getBaseConstraintOfType(checker.getTypeAtLocation(base.expression))
+    const signatures = constraint?.getConstructSignatures()
+
+    if (signatures?.length !== 1 || signatures[0].parameters.length !== 1) {
+        return false
+    }
+
+    const parameter = signatures[0].parameters[0]
+    const declared  = parameter.valueDeclaration
+
+    if (parameter.name !== constructionBrandParameterName ||
+        declared === undefined || !tsInstance.isParameter(declared) ||
+        declared.questionToken !== undefined || declared.initializer !== undefined || declared.dotDotDotToken !== undefined) {
+        return false
+    }
+
+    const properties = checker.getPropertiesOfType(checker.getTypeOfSymbol(parameter))
+    const marker     = properties[0]
+    const property   = marker?.valueDeclaration
+
+    return properties.length === 1 &&
+        (marker.name === constructionBrandPropertyName || legacyConstructionBrandPropertyName.test(marker.name)) &&
+        property !== undefined && tsInstance.isPropertySignature(property) && property.questionToken === undefined &&
+        hasModifier(tsInstance, property, tsInstance.SyntaxKind.ReadonlyKeyword) &&
+        (checker.getTypeOfSymbol(marker).flags & tsInstance.TypeFlags.Never) !== 0
+}
 
 // Describes the construct signature a construction consumer's `$base` cast head should
 // carry. `branded` consumers (the cooperative `initialize` pattern, no own constructor)
@@ -214,7 +289,7 @@ function constructorBrandType(tsInstance: TypeScript): ts.TypeNode {
     return factory.createTypeLiteralNode([
         factory.createPropertySignature(
             [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
-            factory.createStringLiteral("Direct construction is disabled. Use the static .new() factory."),
+            factory.createStringLiteral(constructionBrandPropertyName),
             undefined,
             factory.createKeywordTypeNode(tsInstance.SyntaxKind.NeverKeyword)
         )

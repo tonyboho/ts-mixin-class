@@ -1,5 +1,6 @@
 import type * as ts from "typescript"
 
+import { isInheritedConstructionBrandDiagnostic } from "./construction-brand.js"
 import { generatedStaticNewMarker } from "./construction-config.js"
 import { rewriteGeneratedNameDiagnostics } from "./diagnostic-name-rewrite.js"
 import { relocateCarrierDiagnostics } from "./diagnostic-carrier.js"
@@ -239,17 +240,20 @@ export function wrapProgramDiagnostics(
         return relocateCarrierDiagnostics(tsInstance, relocateGeneratedBaseDiagnostics(tsInstance, diagnostics))
     }
 
-    program.getSyntacticDiagnostics   = (sourceFile, cancellationToken) => {
+    program.getSyntacticDiagnostics = (sourceFile, cancellationToken) => {
         return remapDiagnostics(tsInstance, originalGetSyntactic(sourceFile, cancellationToken))
     }
-    program.getSemanticDiagnostics    = (sourceFile, cancellationToken) => {
+    program.getSemanticDiagnostics  = (sourceFile, cancellationToken) => {
+        const diagnostics = originalGetSemantic(sourceFile, cancellationToken).filter((diagnostic) =>
+            !isInheritedConstructionBrandDiagnostic(tsInstance, program, diagnostic))
+
         // Author-time NATIVE diagnostics ride here alongside the (position-remapped) checker
         // diagnostics, so they reach both `tsc` and tsserver through the one seam.
         return appendNativeDiagnostics(
             tsInstance,
             originalProgram,
             nativeDiagnostics,
-            rewriteNames(remapDiagnostics(tsInstance, relocate(originalGetSemantic(sourceFile, cancellationToken)))),
+            rewriteNames(remapDiagnostics(tsInstance, relocate(diagnostics))),
             sourceFile
         )
     }

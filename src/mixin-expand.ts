@@ -418,7 +418,7 @@ export function expandMixinClass(
                                 ),
                                 factory.createKeywordTypeNode(tsInstance.SyntaxKind.UnknownKeyword)
                             ),
-                            createMixinValueCastType(tsInstance, declaration, ref, typeParameters, constructionNew?.newType)
+                            createMixinValueCastType(tsInstance, declaration, ref, typeParameters, dependencyRefs, constructionNew?.newType)
                         )
                     )
                 ],

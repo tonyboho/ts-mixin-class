@@ -10,6 +10,7 @@ import {
     anyConstructorLocalName,
     classStaticsLocalName,
     constructionMixinClassValueLocalName,
+    metadataBaseLocalName,
     mixinClassValueLocalName,
     mixinFactoryLocalName,
     runtimeMixinClassLocalName
@@ -20,6 +21,7 @@ import { brandedConstructSignatureType, permissiveStaticNewType } from "./constr
 import {
     cloneExpressionWithTypeArguments,
     heritageTypeToTypeReference,
+    intersectionOrSingle,
     rewriteTypeReferences
 } from "./expand-util.js"
 import { dottedNameToEntityName, expressionToEntityName } from "./entity-name.js"
@@ -380,6 +382,7 @@ export function createMixinValueCastType(
     declaration: ts.ClassDeclaration,
     ref: ResolvedMixinRef,
     typeParameters: ts.TypeParameterDeclaration[] | undefined,
+    dependencyRefs: ResolvedMixinRef[],
     constructionNewType?: ts.TypeNode
 ): ts.TypeNode {
     const factory           = tsInstance.factory
@@ -392,6 +395,33 @@ export function createMixinValueCastType(
     const factoryReturnType = factory.createTypeReferenceNode("ReturnType", [
         factory.createTypeQueryNode(factory.createIdentifier(ref.localFactoryName))
     ])
+    const requiredBase      = requiredBaseType(tsInstance, declaration)
+    // Source view inherits the dependencies' base marker through the static side of the
+    // generated base. The emit factory strips those symbols for declaration emit
+    // (TS4023/TS4025). Recover them on the VALUE cast, where the types are nameable via
+    // the direct dependencies, including when their required base is private.
+    // Keep the bare marker for a mixin with no own extends: the declaration reader
+    // follows the published interface edges to resolve transitive base constraints.
+    const inheritedBaseTypes           = requiredBase === undefined
+        ? dependencyRefs.flatMap(({ localValueName }) => localValueName === undefined ? [] : [
+            factory.createIndexedAccessTypeNode(
+                factory.createTypeQueryNode(dottedNameToEntityName(tsInstance, localValueName)),
+                factory.createTypeQueryNode(factory.createIdentifier(metadataBaseLocalName))
+            )
+        ])
+        : []
+    const metadataTypes: ts.TypeNode[] = [ createRuntimeMixinClassType(tsInstance, declaration) ]
+
+    if (inheritedBaseTypes.length > 0) {
+        metadataTypes.push(factory.createTypeLiteralNode([
+            factory.createPropertySignature(
+                [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
+                factory.createComputedPropertyName(factory.createIdentifier(metadataBaseLocalName)),
+                undefined,
+                intersectionOrSingle(tsInstance, inheritedBaseTypes)
+            )
+        ]))
+    }
 
     if (typeParameters !== undefined) {
         // A generic CONSTRUCTION mixin: the generated `"new"<T>` comes first (so it wins over
@@ -432,11 +462,10 @@ export function createMixinValueCastType(
                     factory.createLiteralTypeNode(factory.createStringLiteral("new"))
                 ]),
             createMixinApplyType(tsInstance, declaration, typeParameters, instanceType, factoryReturnType),
-            createRuntimeMixinClassType(tsInstance, declaration)
+            ...metadataTypes
         ])
     }
 
-    const requiredBase     = requiredBaseType(tsInstance, declaration)
     const requiredBaseArgs = requiredBase === undefined
         ? []
         : [ heritageTypeToTypeReference(tsInstance, requiredBase) ]
@@ -457,7 +486,7 @@ export function createMixinValueCastType(
                 factory.createTypeQueryNode(factory.createIdentifier(ref.localFactoryName)),
                 ...requiredBaseArgs
             ]),
-            createRuntimeMixinClassType(tsInstance, declaration)
+            ...metadataTypes
         ])
     }
 
@@ -467,7 +496,7 @@ export function createMixinValueCastType(
             factory.createTypeQueryNode(factory.createIdentifier(ref.localFactoryName)),
             ...requiredBaseArgs
         ]),
-        createRuntimeMixinClassType(tsInstance, declaration)
+        ...metadataTypes
     ])
 }
 

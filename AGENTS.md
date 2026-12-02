@@ -998,9 +998,16 @@ instance type) has its own rules:
      `ConstructionMixinClassValue` already drops the inherited one): the factory's `base`
      parameter then omits `new` from the DEPENDENCY bags (`replaceDependencyStaticNew`), keeps the
      required base's, and adds the stand-in only when there is no required base.
-   - The `.d.ts` marker is unchanged: a transitive mixin still publishes a bare
-     `RuntimeMixinClass` (no base argument) — downstream consumers and second-generation mixins
-     reach `Base` through the linearized dependency, whose own entry carries it.
+   - A transitive mixin publishes a bare `RuntimeMixinClass` to record that it has no
+     declared `extends`. Downstream consumers recover the nominal constraint from the
+     published dependency chain as before. The emit **value cast** also carries a `[base]`
+     property typed by indexed access into the direct dependencies' markers, so the static
+     type reflects the inherited constraint even for a private required base. Keep these
+     symbols out of the internal factory's statics (TS4023/TS4025). A mapped `Pick` over
+     dependency metadata stacks through the chain and hits TS2589 on deep mixin graphs.
+     *Superseded (kept for context):* the bare marker alone let downstream transforms resolve
+     the constraint but left the emitted static type at `AnyConstructor<object>`, causing
+     comparisons accepted by source view to fail in emit.
    - An IMPORTED dependency's non-package required base is located exactly as for a consumer —
      invariant #12. *(Superseded, kept for context: at the time this invariant landed that base
      was resolved through the dependency's own module only, a limit shared with the consumer

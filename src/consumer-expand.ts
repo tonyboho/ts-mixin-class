@@ -46,6 +46,7 @@ import {
 } from "./mixin-refs.js"
 import { reduceTransitiveMixinHeritageTypes } from "./transitive-heritage-workaround.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
+import { mergedMixinConstructorSignatures } from "./mixin-instance-constructor.js"
 import {
     createInstanceCollisionStatements,
     createStaticCollisionStatements,
@@ -469,27 +470,32 @@ export function expandConsumerClass(
     const protocolInitialize = isConstructionConsumer
         ? constructionProtocolInitializeSignature(tsInstance)
         : undefined
+    const baseHeritage       = [
+        // In source view, even a base without type arguments goes into
+        // interface extends so cloned heritage types map to originals 1:1.
+        ...(expansion.extendsType !== undefined && (options.sourceView || expansion.extendsType.typeArguments !== undefined)
+            ? [ cloneExpressionWithTypeArguments(tsInstance, expansion.extendsType) ]
+            : []),
+        ...(implicitRequiredBase === undefined
+            ? []
+            : [ cloneExpressionWithTypeArguments(tsInstance, implicitRequiredBase) ]),
+        ...reducedMixinHeritage.map((heritageType) => cloneExpressionWithTypeArguments(tsInstance, heritageType))
+    ]
     const baseInterfaceNode  = factory.createInterfaceDeclaration(
         undefined,
         expansion.baseName,
         checkedTypeParameters(),
-        [ factory.createHeritageClause(
-            tsInstance.SyntaxKind.ExtendsKeyword,
-            [
-                // In source view, even a base without type arguments goes into
-                // interface extends so cloned heritage types map to originals 1:1.
-                ...(expansion.extendsType !== undefined && (options.sourceView || expansion.extendsType.typeArguments !== undefined)
-                    ? [ cloneExpressionWithTypeArguments(tsInstance, expansion.extendsType) ]
-                    : []),
-                ...(implicitRequiredBase === undefined
-                    ? []
-                    : [ cloneExpressionWithTypeArguments(tsInstance, implicitRequiredBase) ]),
-                ...reducedMixinHeritage.map((heritageType) => {
-                    return cloneExpressionWithTypeArguments(tsInstance, heritageType)
-                })
-            ]
-        ) ],
-        protocolInitialize === undefined ? [] : [ protocolInitialize ]
+        [ factory.createHeritageClause(tsInstance.SyntaxKind.ExtendsKeyword, baseHeritage) ],
+        [
+            ...(protocolInitialize === undefined ? [] : [ protocolInitialize ]),
+            ...mergedMixinConstructorSignatures(
+                tsInstance,
+                sourceFile,
+                baseHeritage,
+                facts,
+                context.crossFile?.constructorIndex?.hasIndexedHeritage(sourceFile.fileName, declaration) === true
+            )
+        ]
     )
     const baseInterface      = options.sourceView
         ? preserveSourceViewGeneratedClassLikeRange(tsInstance, baseInterfaceNode, declaration)

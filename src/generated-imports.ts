@@ -30,7 +30,9 @@ import {
     staticConflictKeysName,
     staticConflictKeysLocalName,
     instanceConflictKeysName,
-    instanceConflictKeysLocalName
+    instanceConflictKeysLocalName,
+    mixinInstanceConstructorName,
+    mixinInstanceConstructorLocalName
 } from "./naming.js"
 import type { SourceFileFacts } from "./source-file-facts.js"
 import type { TypeScript } from "./util.js"
@@ -252,6 +254,7 @@ function helperImportCandidates(options: TransformOptions): NamedImportElement[]
                 localName    : staticConflictKeysLocalName(options.staticCollisionCheck)
             } ]),
         { typeOnly: true, importedName: instanceConflictKeysName, localName: instanceConflictKeysLocalName },
+        { typeOnly: true, importedName: mixinInstanceConstructorName, localName: mixinInstanceConstructorLocalName },
         { typeOnly: true, importedName: metadataBaseImportName,        localName: metadataBaseLocalName },
         { typeOnly: true, importedName: runtimeMixinClassName,         localName: runtimeMixinClassLocalName },
         { typeOnly: true, importedName: mixinClassValueName,           localName: mixinClassValueLocalName },

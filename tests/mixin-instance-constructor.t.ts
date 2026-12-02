@@ -1,0 +1,160 @@
+import { readFile } from "node:fs/promises"
+import path from "node:path"
+
+import { it } from "@bryntum/siesta/nodejs.js"
+import type { Test } from "@bryntum/siesta/nodejs.js"
+
+import { assertResponseBody, runTypeScriptServerRequest } from "./tsserver-util.js"
+import { assertSuccessfulCommand, createTypeScriptFixture, packageRoot, requiredFixtureSourceFile, runCommand, trimIndent } from "./util.js"
+
+const models = trimIndent(`
+    import { mixin } from "ts-mixin-class"
+    import { Base } from "ts-mixin-class/base"
+    import { Indexed } from "./indexed.js"
+
+    export class Graph {
+        readonly label = "graph"
+    }
+
+    @mixin()
+    export class Atom extends Base {
+        static graph: Graph | null = null
+
+        get graph(): Graph | null {
+            return this.constructor.graph
+        }
+    }
+
+    @mixin()
+    export class Box<V> implements Atom {
+        static label: string = "box"
+        public value!: V
+
+        describe(): string {
+            return this.constructor.label + (this.constructor.graph?.label ?? "")
+        }
+
+        checkStatics(): void {
+            // @ts-expect-error a nonexistent static member must remain an error
+            this.constructor.missing
+        }
+    }
+
+    @mixin()
+    export class Tagged {
+        static category: string = "tag"
+        public tag!: string
+    }
+
+    @mixin()
+    export class TaggedBox implements Box<number>, Tagged {
+        describeBoth(): string {
+            return this.constructor.label + this.constructor.category
+        }
+    }
+
+    export class Consumer implements Box<number>, Tagged {}
+
+    @mixin()
+    export class IndexedMixin extends Indexed {}
+
+    function register<C extends typeof Atom>(model: C): C {
+        return class extends model {
+            static graph = new Graph()
+        }
+    }
+
+    export const Registered = register(Atom)
+`)
+
+const checks = trimIndent(`
+    const box = Box.new({ value: 1 })
+    const label: string = box.constructor.label
+    const graph: Graph | null = box.constructor.graph
+    const value: number = box.value
+    const tagged = TaggedBox.new({ value: 1, tag: "a" })
+    const category: string = tagged.constructor.category
+    const consumer: Consumer = Consumer.new({ value: 1, tag: "a" })
+    const combined: string = consumer.constructor.label + consumer.constructor.category
+    const indexed: number = new IndexedMixin()["value"]
+
+    function checkTypes(): void {
+        // @ts-expect-error the constructor retains its static member types
+        const wrong: number = box.constructor.label
+        // @ts-expect-error the composed factory requires the full config
+        Consumer.new({ value: 1 })
+        void wrong
+    }
+
+    void [ label, graph, value, category, combined, indexed, checkTypes ]
+`)
+
+it("mixin instances expose their constructor's statics in both planes and in declarations", async (t: Test) => {
+    const sourceText = `${models}\n\n${checks}`
+    const fixture    = await createTypeScriptFixture({
+        experimentalDecorators : false,
+        compilerOptions        : { declaration: true, noEmitOnError: true },
+        sourceFiles            : [
+            { fileName: "models.ts", text: sourceText },
+            { fileName: "indexed.ts", text: "export class Indexed { [key: string]: number }" }
+        ],
+        extraFiles : [ {
+            fileName : "check.ts",
+            text     : `import { Box, Consumer, Graph, IndexedMixin, TaggedBox } from "./dist/models.js"\n\n${checks}`
+        } ]
+    })
+    const tsc        = path.join(packageRoot, "node_modules", "typescript", "bin", "tsc")
+
+    try {
+        const file        = requiredFixtureSourceFile(fixture.sourceFiles, "models.ts")
+        const diagnostics = assertResponseBody<unknown[]>(t, await runTypeScriptServerRequest(
+            fixture.directory,
+            file,
+            sourceText,
+            "semanticDiagnosticsSync",
+            { file }
+        ))
+
+        t.equal(diagnostics, [], "tsserver typechecks the mixin statics and config")
+
+        const sourceView = await runCommand("node", [ tsc, "-p", fixture.tsconfigFile, "--noEmit" ], fixture.directory)
+        const emit       = await runCommand("node", [ tsc, "-p", fixture.tsconfigFile ], fixture.directory)
+
+        assertSuccessfulCommand(t, sourceView, "typecheck with --noEmit")
+        assertSuccessfulCommand(t, emit, "emit JS and declarations")
+
+        if (emit.exitCode !== 0) {
+            return
+        }
+
+        const declarationConsumer = await runCommand(
+            "node",
+            [ tsc, "--ignoreConfig", "--noEmit", "--strict", "--module", "NodeNext", "--moduleResolution", "NodeNext", "check.ts" ],
+            fixture.directory
+        )
+
+        assertSuccessfulCommand(t, declarationConsumer, "typecheck a separate consumer of the declarations")
+
+        const js = await readFile(path.join(fixture.directory, "dist", "models.js"), "utf8")
+
+        t.notMatch(js, /this(?:\.constructor|\[["']constructor["']\])\s*=|\[["']constructor["']\]\s*[;=]/)
+
+        const runtime = await runCommand(
+            "node",
+            [ "--input-type=module", "-e", trimIndent(`
+            import assert from "node:assert/strict"
+            import { Registered } from "./dist/models.js"
+
+            const instance = Registered.new()
+            assert.equal(Object.hasOwn(instance, "constructor"), false)
+            assert.equal(instance.constructor, Registered)
+            assert.equal(instance.graph, Registered.graph)
+        `) ],
+            fixture.directory
+        )
+
+        assertSuccessfulCommand(t, runtime, "the instance keeps the real subclass as its constructor")
+    } finally {
+        await fixture.dispose()
+    }
+})

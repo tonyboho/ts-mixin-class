@@ -112,7 +112,7 @@ it("expands an imported class-level @mixin() class into interface + factory + co
     const interfaceMembers     = interfaceDeclaration.members.map((member) => memberName(member))
 
     t.equal(findClass(transformedFile, "SourceClass"), undefined, "Original class declaration is replaced")
-    t.expect(interfaceMembers).toEqual([ "value1", "passThrough1", "method1" ])
+    t.expect(interfaceMembers).toEqual([ "value1", "passThrough1", "method1", "constructor" ])
     t.equal(interfaceDeclaration.typeParameters?.length, 1, "Interface keeps the class type parameters")
     t.true(hasExportModifier(interfaceDeclaration), "Interface keeps the export modifier")
 
@@ -123,7 +123,8 @@ it("expands an imported class-level @mixin() class into interface + factory + co
     t.match(
         printed,
         "import { defineMixinClass as __defineMixinClass__, type AnyConstructor as __AnyConstructor__, type ClassStatics as __ClassStatics__, " +
-            "type MixinApplication as __MixinApplication__, type MixinFactory as __MixinFactory__, type RuntimeMixinClass as __RuntimeMixinClass__ } from \"ts-mixin-class\"",
+            "type MixinApplication as __MixinApplication__, type MixinFactory as __MixinFactory__, " +
+            "type MixinInstanceConstructor as __MixinInstanceConstructor__, type RuntimeMixinClass as __RuntimeMixinClass__ } from \"ts-mixin-class\"",
         "Helper import is added (pruned to the helpers this file references)"
     )
     t.match(
@@ -223,6 +224,7 @@ it("supports custom package and decorator options", async (t: Test) => {
     t.match(
         printSourceFile(ts, transformedFile),
         "import { defineMixinClass as __defineMixinClass__, type AnyConstructor as __AnyConstructor__, type MixinFactory as __MixinFactory__, " +
+            "type MixinInstanceConstructor as __MixinInstanceConstructor__, " +
             "type RuntimeMixinClass as __RuntimeMixinClass__, type MixinClassValue as __MixinClassValue__ } from \"custom-mixin-package\"",
         "Helper import uses the custom package name (pruned to referenced helpers)"
     )
@@ -566,8 +568,14 @@ function requiredInterface(sourceFile: ts.SourceFile, name: string): ts.Interfac
 }
 
 function memberName(member: ts.TypeElement): string {
-    if (member.name !== undefined && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))) {
-        return member.name.text
+    const name = member.name
+
+    if (name !== undefined && (ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        return name.text
+    }
+
+    if (name !== undefined && ts.isComputedPropertyName(name) && ts.isStringLiteral(name.expression)) {
+        return name.expression.text
     }
 
     throw new Error("Unexpected interface member name")

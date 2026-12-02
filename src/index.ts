@@ -6,6 +6,7 @@ import type { MixinClassTransformerConfig, NativeMixinDiagnostic } from "./model
 import { buildConstructionBaseRegistry, buildMixinRegistry } from "./registry.js"
 import { hasRuntimeModuleForDeclaration } from "./registry-declaration-file.js"
 import { buildRequiredBaseContext } from "./required-base-plan.js"
+import { createConstructorIndex } from "./mixin-instance-constructor.js"
 import { effectiveUseDefineForClassFields, resolveTransformOptions } from "./transform-options.js"
 
 export * from "./base.js"
@@ -85,6 +86,7 @@ export default function transformProgram(
             registry,
             constructionBases,
             requiredBases,
+            constructorIndex   : createConstructorIndex(tsInstance, program, options),
             cacheKey           : `${registryCacheKey(registry, constructionBases)}\0${requiredBases.cacheKey}`,
             resolveModuleFileName,
             canImportRuntimeValue,

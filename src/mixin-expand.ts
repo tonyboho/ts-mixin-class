@@ -43,6 +43,7 @@ import {
 } from "./construction-config.js"
 import { isConstructionBaseOptIn } from "./construction-chain.js"
 import { inheritedConstructionBase } from "./implicit-required-base.js"
+import { canDeclareMixinConstructor, mixinConstructorSignature } from "./mixin-instance-constructor.js"
 import { buildImportedNameMap } from "./import-map.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
 import { cloneNode, hasModifier } from "./util.js"
@@ -243,6 +244,14 @@ export function expandMixinClass(
             facts
         )
 
+    const declaresConstructor = canDeclareMixinConstructor(
+        tsInstance,
+        sourceFile,
+        declaration,
+        facts,
+        context.crossFile?.constructorIndex
+    )
+
     if (options.sourceView) {
         return [
             ...expandSourceViewMixinClass(
@@ -255,7 +264,8 @@ export function expandMixinClass(
                 // extending another mixin or carrying a dependency-linearization
                 // conflict keeps the `$base` pair (broken code, diagnosed above).
                 mixinBaseDiagnostic === undefined && linearizationConflict === undefined,
-                inheritedBase
+                inheritedBase,
+                declaresConstructor
             )
         ]
     }
@@ -320,12 +330,16 @@ export function expandMixinClass(
     const needsProtocolInitialize = dependencyRefs.length > 0 &&
         !declaresInstanceInitialize(tsInstance, declaration) &&
         isConstructionMixin
-    const interfaceMembers        = needsProtocolInitialize
-        ? factory.createNodeArray([
-            ...buildInterfaceMembers(tsInstance, sourceFile, declaration),
-            constructionProtocolInitializeSignature(tsInstance)
-        ])
-        : buildInterfaceMembers(tsInstance, sourceFile, declaration)
+    const ownMembers              = buildInterfaceMembers(tsInstance, sourceFile, declaration)
+    const interfaceMembers        = preserveTextRange(
+        tsInstance,
+        factory.createNodeArray([
+            ...ownMembers,
+            ...(needsProtocolInitialize ? [ constructionProtocolInitializeSignature(tsInstance) ] : []),
+            ...(declaresConstructor ? [ mixinConstructorSignature(tsInstance, sourceFile, declaration, ref.className) ] : [])
+        ]),
+        ownMembers
+    )
 
     // Generic and non-generic mixins alike: the generic form gets `"new"<T>(props?:
     // <Mixin>Config<T>): Mixin<T>` (the value cast's generic branch prepends it and swaps the
@@ -376,6 +390,7 @@ export function expandMixinClass(
                             generatedName(ref.className, mixinRuntimeClassSuffix),
                             context,
                             options,
+                            declaresConstructor,
                             // A construction mixin with its OWN `static new` (§7.19): the
                             // runtime class declares that factory, so a DEPENDENCY's typed
                             // `new` must not constrain it — see `createBaseParameter`.

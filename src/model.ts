@@ -1,6 +1,7 @@
 import type * as ts from "typescript"
 import type { PluginConfig } from "ts-patch"
 import type { RequiredBaseContext } from "./required-base-plan.js"
+import type { ConstructorIndex } from "./mixin-instance-constructor.js"
 import { normalizePath } from "./util.js"
 import type { TypeScript } from "./util.js"
 
@@ -161,6 +162,7 @@ export type CrossFileContext = {
     registry               : MixinRegistry,
     constructionBases      : ConstructionBaseRegistry,
     requiredBases          : RequiredBaseContext,
+    constructorIndex?      : ConstructorIndex,
     cacheKey               : string,
     resolveModuleFileName  : (specifier: string, containingFile: string) => string | undefined,
     canImportRuntimeValue? : (resolvedFileName: string) => boolean,

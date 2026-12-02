@@ -14,6 +14,10 @@ import { Empty, base, factory, requirements, type AnyConstructor, type ClassStat
 // "strict" rule flagged ANY two mixins: their `mix` signatures always differ.
 type FrameworkStaticKey = "new" | "mix" | typeof factory | typeof requirements | typeof base
 
+// Applied mixins share the user statics of the actual constructor. Their construction
+// factories and metadata belong to each class value and may differ across the chain.
+export type MixinInstanceConstructor<Class> = Function & Omit<Class, FrameworkStaticKey | "prototype">
+
 type NormalizedStatics<T> = {
     [Key in keyof ClassStatics<T> as Key extends FrameworkStaticKey ? never : Key extends number ? `${Key}` : Key]:
         ClassStatics<T>[Key]

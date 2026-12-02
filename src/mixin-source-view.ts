@@ -47,6 +47,7 @@ import { cloneNode, deepCloneNode } from "./util.js"
 import { generatedTextRange, preserveSourceViewGeneratedClassLikeRange, preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
 import { createRuntimeMixinClassType } from "./mixin-factory.js"
+import { addMixinConstructorMember, mergedMixinConstructorSignatures } from "./mixin-instance-constructor.js"
 
 // The SOURCE-VIEW plane of a mixin's expansion: position-preserving, serves tsserver.
 // The mixin stays a real class; its heritage is rewritten onto the navigable single-source
@@ -86,7 +87,8 @@ export function expandSourceViewMixinClass(
     // The construction opt-in a mixin WITHOUT its own `extends` inherits from the mixins
     // it applies (undefined when it declares its own base) — computed once by the
     // orchestrator so both planes agree.
-    inheritedBase: InheritedConstructionBase | undefined
+    inheritedBase: InheritedConstructionBase | undefined,
+    declaresConstructor: boolean
 ): ts.Statement[] {
     const factory = tsInstance.factory
 
@@ -112,6 +114,10 @@ export function expandSourceViewMixinClass(
     // highlights just that identifier instead of the whole heritage clause.
     // Matches how the consumer path passes `generatedHeritageTypeRange`.
     const generatedHeritageTypeRange = extendsClause(tsInstance, declaration)?.types[0] ?? generatedHeritageRange
+    const sourceMembers              = fillMissedInitializers(tsInstance, addSyntheticSuperCallToConstructors(tsInstance, sourceFile, declaration.members, true), options)
+    const members                    = declaresConstructor
+        ? addMixinConstructorMember(tsInstance, sourceFile, declaration, sourceMembers, declaration.name.text)
+        : sourceMembers
 
     if (dependencyHeritage.length === 0 && requiredBase === undefined) {
         const metadataExtendsClause = preserveTextRange(
@@ -136,7 +142,7 @@ export function expandSourceViewMixinClass(
                 factory.createNodeArray([ metadataExtendsClause, ...(declaration.heritageClauses ?? []) ]),
                 declaration.heritageClauses ?? generatedHeritageRange
             ),
-            fillMissedInitializers(tsInstance, addSyntheticSuperCallToConstructors(tsInstance, sourceFile, declaration.members, true), options)
+            members
         ) ]
     }
 
@@ -220,10 +226,9 @@ export function expandSourceViewMixinClass(
         context.usedFactoryImports
     )
     const constructionMembers = construction.members
-    const updatedMembers      = fillMissedInitializers(tsInstance, addSyntheticSuperCallToConstructors(tsInstance, sourceFile, declaration.members, true), options)
     const mixinMembers        = constructionMembers.length === 0
-        ? updatedMembers
-        : preserveTextRange(tsInstance, factory.createNodeArray([ ...updatedMembers, ...constructionMembers ]), updatedMembers)
+        ? members
+        : preserveTextRange(tsInstance, factory.createNodeArray([ ...members, ...constructionMembers ]), members)
 
     // A construction-base mixin gets the same exported `<MixinName>Config` alias as any
     // other construction base; it is a sibling top-level statement (never generic here -
@@ -284,20 +289,27 @@ export function expandSourceViewMixinClass(
         ]
     }
 
+    const baseHeritage  = [
+        ...(requiredBase === undefined ? [] : [ cloneExpressionWithTypeArguments(tsInstance, requiredBase) ]),
+        ...reducedDependencyHeritage.map((heritageType) => cloneExpressionWithTypeArguments(tsInstance, heritageType))
+    ]
     const baseInterface = preserveSourceViewGeneratedClassLikeRange(
         tsInstance,
         factory.createInterfaceDeclaration(
             undefined,
             baseName,
             baseTypeParameters(),
-            [ factory.createHeritageClause(
-                tsInstance.SyntaxKind.ExtendsKeyword,
-                [
-                    ...(requiredBase === undefined ? [] : [ cloneExpressionWithTypeArguments(tsInstance, requiredBase) ]),
-                    ...reducedDependencyHeritage.map((heritageType) => cloneExpressionWithTypeArguments(tsInstance, heritageType))
-                ]
-            ) ],
-            needsProtocolInitialize ? [ constructionProtocolInitializeSignature(tsInstance) ] : []
+            [ factory.createHeritageClause(tsInstance.SyntaxKind.ExtendsKeyword, baseHeritage) ],
+            [
+                ...(needsProtocolInitialize ? [ constructionProtocolInitializeSignature(tsInstance) ] : []),
+                ...mergedMixinConstructorSignatures(
+                    tsInstance,
+                    sourceFile,
+                    baseHeritage,
+                    facts,
+                    context.crossFile?.constructorIndex?.hasIndexedHeritage(sourceFile.fileName, declaration) === true
+                )
+            ]
         ),
         declaration
     )

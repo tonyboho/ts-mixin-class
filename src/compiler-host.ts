@@ -53,9 +53,19 @@ export function createMixinClassCompilerHost(
 
         getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) {
             const layeredSourceFile = baseProgram?.getSourceFile(fileName)
-            const preserveCacheKey  = usePrintedSourceFile
+            // An imported index signature can change whether a generated constructor
+            // slot is legal even when the file being transformed did not change.
+            const preserveCacheKey = usePrintedSourceFile
                 ? undefined
-                : preserveSourceCacheKey(options, crossFile, languageVersionOrOptions)
+                : preserveSourceCacheKey(
+                    options,
+                    crossFile,
+                    languageVersionOrOptions,
+                    layeredSourceFile !== undefined && !shouldSkipSourceFile(layeredSourceFile) &&
+                        transformAppliesToSourceFile(tsInstance, layeredSourceFile, options, crossFile)
+                        ? crossFile?.constructorIndex?.cacheKey(layeredSourceFile)
+                        : undefined
+                )
 
             if (preserveCacheKey !== undefined && layeredSourceFile !== undefined) {
                 const cached = preserveSourceCache.get(layeredSourceFile)?.get(preserveCacheKey)
@@ -210,7 +220,8 @@ function setCachedSourceFile(
 function preserveSourceCacheKey(
     options: TransformOptions,
     crossFile: CrossFileContext | undefined,
-    languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions
+    languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
+    constructorIndexKey: string | undefined
 ): string {
     const languageVersionKey = typeof languageVersionOrOptions === "object"
         ? [
@@ -228,6 +239,7 @@ function preserveSourceCacheKey(
         String(options.verifyLinearization),
         String(options.disableLinearizationPlan),
         crossFile?.cacheKey ?? "",
+        constructorIndexKey ?? "",
         languageVersionKey
     ].join("|")
 }

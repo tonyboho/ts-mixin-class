@@ -26,6 +26,7 @@ import {
 } from "./expand-util.js"
 import { dottedNameToEntityName, expressionToEntityName } from "./entity-name.js"
 import { createMixinApplyType } from "./mixin-apply-type.js"
+import { addMixinConstructorMember } from "./mixin-instance-constructor.js"
 import {
     isSupportedMixinClassMember
 } from "./mixin-diagnostics.js"
@@ -53,6 +54,7 @@ export function createMixinFactoryExpression(
     runtimeClassName: string,
     context: FileMixinContext,
     options: TransformOptions,
+    declaresConstructor: boolean,
     replaceDependencyStaticNew = false
 ): ts.FunctionExpression {
     const factory = tsInstance.factory
@@ -69,6 +71,7 @@ export function createMixinFactoryExpression(
     // pin places it on the mixin's declaration line — without it the synthetic (pos -1) name
     // has no real position for the diagnostic (and the emit source map would drift the class
     // onto whatever entry happens to precede it).
+    const members      = mixinRuntimeMembers(tsInstance, sourceFile, declaration, options)
     const runtimeClass = preserveTextRange(
         tsInstance,
         factory.createClassDeclaration(
@@ -80,7 +83,7 @@ export function createMixinFactoryExpression(
             ),
             undefined,
             mixinFactoryHeritageClauses(tsInstance, declaration),
-            mixinRuntimeMembers(tsInstance, sourceFile, declaration, options)
+            declaresConstructor ? addMixinConstructorMember(tsInstance, sourceFile, declaration, members, runtimeClassName) : members
         ),
         declaration.name ?? declaration
     )

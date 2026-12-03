@@ -153,7 +153,7 @@ type MapScan = {
     // Original `return` lines missing from a `.js.map`'s source lines.
     coverageOffenders : string[],
     // generated word -> sample offender descriptions
-    mismatches        : Map<string, string[]>
+    mismatches        : Map<string, { sourceSite: string, message: string }[]>
 }
 
 // Decode every `.map` in `outputs`, checking each source-mapped segment for bounds and
@@ -206,7 +206,8 @@ function scanMaps(
             segmentTargets.push(segment.generatedLine)
             generatedLinesOf.set(segment.sourceLine, segmentTargets)
 
-            const where = `${path.basename(fileName)}: generated ` +
+            const sourceSite = `${fileName}:${segment.sourceLine}:${segment.sourceCharacter}`
+            const where      = `${path.basename(fileName)}: generated ` +
                 `${segment.generatedLine + 1}:${segment.generatedCharacter} -> ` +
                 `source ${segment.sourceLine + 1}:${segment.sourceCharacter}`
 
@@ -237,7 +238,10 @@ function scanMaps(
                 ) {
                     const samples = scan.mismatches.get(`char ${generatedChar}`) ?? []
 
-                    samples.push(`${where}: generated char ${JSON.stringify(generatedChar)} vs original ${JSON.stringify(originalChar)}`)
+                    samples.push({
+                        sourceSite,
+                        message : `${where}: generated char ${JSON.stringify(generatedChar)} vs original ${JSON.stringify(originalChar)}`
+                    })
                     scan.mismatches.set(`char ${generatedChar}`, samples)
                 }
 
@@ -251,10 +255,11 @@ function scanMaps(
             } else {
                 const samples = scan.mismatches.get(generatedWord) ?? []
 
-                samples.push(
-                    `${where}: generated token ${JSON.stringify(generatedWord)} vs original ` +
+                samples.push({
+                    sourceSite,
+                    message : `${where}: generated token ${JSON.stringify(generatedWord)} vs original ` +
                     JSON.stringify(originalLine.slice(segment.sourceCharacter, segment.sourceCharacter + generatedWord.length + 8))
-                )
+                })
                 scan.mismatches.set(generatedWord, samples)
             }
         }
@@ -296,10 +301,12 @@ function expressionBaseConvention(word: string): boolean {
     return word === "declare" || word.endsWith("_base")
 }
 
-function filteredAgreementOffenders(scan: MapScan, toleratedWords: Set<string>): string[] {
+function filteredAgreementOffenders(scan: MapScan, toleratedWords: Set<string>, nativeScan?: MapScan): string[] {
     return [ ...scan.mismatches ]
         .filter(([ word ]) => !toleratedWords.has(word) && !expressionBaseConvention(word))
-        .flatMap(([ , samples ]) => samples)
+        .flatMap(([ word, samples ]) => samples
+            .filter((sample) => !nativeScan?.mismatches.get(word)?.some((native) => native.sourceSite === sample.sourceSite))
+            .map((sample) => sample.message))
 }
 
 // The baseline (plugin-less) compile of the corpus for one option set: its outputs, its
@@ -332,11 +339,11 @@ function baselineArtifacts(useDefineForClassFields: boolean): BaselineArtifacts 
 }
 
 function buildTransformedProgram(
-    compilerOptions: ts.CompilerOptions,
+    original: ts.Program,
     host: ts.CompilerHost
 ): ts.Program {
     return transformProgram(
-        ts.createProgram(corpusRootNames(), compilerOptions, host),
+        original,
         host,
         { fillMissedInitializersWith: "undefined", mode: "emit" },
         { ts } as never
@@ -351,7 +358,7 @@ function sweep(t: Test, useDefineForClassFields: boolean): void {
     t.isGreater(rootNames.length, 0, `[${label}] fixture corpus is non-empty`)
 
     const transformedHost    = ts.createCompilerHost(compilerOptions, true)
-    const transformedProgram = buildTransformedProgram(compilerOptions, transformedHost)
+    const transformedProgram = buildTransformedProgram(ts.createProgram(rootNames, compilerOptions, transformedHost), transformedHost)
     const transformed        = emitToMemory(transformedProgram)
     const baseline           = baselineArtifacts(useDefineForClassFields)
 
@@ -518,12 +525,55 @@ function collectIdentifierOffsets(sourceFile: ts.SourceFile): number[] {
     return offsets
 }
 
+function perturbationProblems(
+    rootNames: string[],
+    fileName: string,
+    perturbedText: string,
+    toleratedWords: Set<string>
+): string[] {
+    const options  = compilerOptionsWith(false)
+    const host     = createCachingHost(options, fileName, perturbedText)
+    const original = ts.createProgram(rootNames, options, host)
+    const program  = buildTransformedProgram(original, host)
+    const target   = program.getSourceFile(fileName)
+    const input    = original.getSourceFile(fileName)
+
+    if (target === undefined || input === undefined) {
+        return [ "perturbed file disappeared from the program" ]
+    }
+
+    const originalTextFor  = (name: string) => name === fileName ? perturbedText : diskTextOf(name)
+    const scan             = scanMaps(emitToMemory(program, target), originalTextFor)
+    let agreementOffenders = filteredAgreementOffenders(scan, toleratedWords)
+
+    if (agreementOffenders.length > 0) {
+        // A renamed namespace changes the token tsc synthesizes for its export assignment.
+        // Consult vanilla emit of this exact edit, matching the token and its source position.
+        const nativeScan   = scanMaps(emitToMemory(original, input), originalTextFor)
+        agreementOffenders = filteredAgreementOffenders(scan, toleratedWords, nativeScan)
+    }
+
+    return [
+        ...scan.boundsOffenders.map((offender) => `bounds: ${offender}`),
+        ...agreementOffenders.map((offender) => `agreement: ${offender}`),
+        ...scan.coverageOffenders.map((offender) => `coverage: ${offender}`)
+    ]
+}
+
+it("checks the namespace export assignment against the renamed source", (t: Test) => {
+    const fileName = path.join(corpusDirectory, "construction-qualified-base.t.ts")
+    const source   = readFileSync(fileName, "utf8")
+    const renamed  = source.replace("namespace data {", "namespace dataZq9 {")
+
+    t.ne(renamed, source, "the declaration of the namespace was renamed")
+    t.equal(perturbationProblems([ fileName ], fileName, renamed, baselineArtifacts(false).toleratedWords), [])
+})
+
 it("seeded corpus perturbations keep the per-file invariants", (t: Test) => {
-    const seed            = resolveSeed()
-    const random          = new SeededRandom(seed)
-    const rootNames       = corpusRootNames()
-    const compilerOptions = compilerOptionsWith(false)
-    const baseline        = baselineArtifacts(false)
+    const seed           = resolveSeed()
+    const random         = new SeededRandom(seed)
+    const rootNames      = corpusRootNames()
+    const toleratedWords = baselineArtifacts(false).toleratedWords
 
     let checkedIterations = 0
     let failure: string | undefined
@@ -550,27 +600,7 @@ it("seeded corpus perturbations keep the per-file invariants", (t: Test) => {
 
             const offset        = random.pick(offsets)
             const perturbedText = `${text.slice(0, offset)}Zq9${text.slice(offset)}`
-            const host          = createCachingHost(compilerOptions, fileName, perturbedText)
-            const program       = buildTransformedProgram(compilerOptions, host)
-            const target        = program.getSourceFile(fileName)
-
-            if (target === undefined) {
-                failure = `seed=${seed}: ${path.basename(fileName)} disappeared from the program after perturbation at offset ${offset}`
-                return
-            }
-
-            const outputs = emitToMemory(program, target)
-            const scan    = scanMaps(outputs, (scannedFileName) => {
-                return scannedFileName === fileName ? perturbedText : diskTextOf(scannedFileName)
-            })
-
-            const boundsOffenders    = scan.boundsOffenders
-            const agreementOffenders = filteredAgreementOffenders(scan, baseline.toleratedWords)
-            const problems           = [
-                ...boundsOffenders.map((offender) => `bounds: ${offender}`),
-                ...agreementOffenders.map((offender) => `agreement: ${offender}`),
-                ...scan.coverageOffenders.map((offender) => `coverage: ${offender}`)
-            ]
+            const problems      = perturbationProblems(rootNames, fileName, perturbedText, toleratedWords)
 
             if (problems.length > 0) {
                 failure = `seed=${seed}: perturbing ${path.basename(fileName)} at offset ${offset} broke the invariants:\n` +

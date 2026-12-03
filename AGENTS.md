@@ -1238,7 +1238,10 @@ against the EDITED text) and `stress-sourcemap.t.ts` (corpus sweep under BOTH
 from a plugin-less baseline of the same corpus, `return`-line completeness, untouched identity —
 "untouched" detected exactly: the program serves the file with its on-disk text — a byte-exact
 VLQ-encoder round-trip over every baseline map, plus a seeded identifier-perturbation pass,
-replayable with `MIXIN_STRESS_SEED`). The watch plane found a pre-existing crash: `tsc --watch`
+replayable with `MIXIN_STRESS_SEED`). When an edit introduces a token mismatch the corpus
+baseline cannot explain, compare the same edit's native emit by map, token and original
+position. For example, TypeScript maps the namespace name in `ns.Model = Model` to the
+exported class name even after the namespace declaration is renamed. The watch plane found a pre-existing crash: `tsc --watch`
 WITH emit builds a BuilderProgram, which asserts every source file carries the host's `version`
 — a reprinted file must inherit it (`preserveSourceFileVersion`; every prior watch test ran
 `--noEmit` and was structurally blind to this, the same lesson as `impliedNodeFormat`).

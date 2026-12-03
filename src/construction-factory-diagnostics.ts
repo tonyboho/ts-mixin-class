@@ -1,5 +1,6 @@
 import type * as ts from "typescript"
 
+import { hasConstructionBrand } from "./construction-brand.js"
 import type { TypeScript } from "./util.js"
 
 export const sourceViewFactories = new WeakSet<ts.MethodDeclaration>()
@@ -17,7 +18,8 @@ function comparisonExpression(
             return undefined
         }
 
-        if (code === 2322 && tsInstance.isVariableDeclaration(node) && node.name.getStart(file) === start) {
+        if (code === 2322 && (tsInstance.isVariableDeclaration(node) || tsInstance.isPropertyDeclaration(node) ||
+            tsInstance.isParameter(node)) && node.name.getStart(file) === start) {
             return node.initializer
         }
 
@@ -89,6 +91,58 @@ function factoryDisplay(
     }
 }
 
+// Both factories must have exactly one config parameter. An empty generated config
+// has no named fields and rejects values at every string (including numeric) and symbol key.
+function requiredConfigHint(tsInstance: TypeScript, checker: ts.TypeChecker, source: ts.Type, target: ts.Type): string | undefined {
+    const config = (constructor: ts.Type, optional: boolean) => {
+        const factory = constructor.getProperty("new")
+
+        if (factory === undefined || !hasConstructionBrand(tsInstance, checker, constructor)) {
+            return undefined
+        }
+
+        const signatures = checker.getTypeOfSymbol(factory).getCallSignatures()
+        const signature  = signatures[0]
+        const parameter  = signature?.parameters[0]
+        const declared   = parameter?.valueDeclaration
+
+        if (signatures.length !== 1 || signature.parameters.length !== 1 || declared === undefined ||
+            !tsInstance.isParameter(declared) || declared.dotDotDotToken !== undefined ||
+            (declared.questionToken !== undefined || declared.initializer !== undefined) !== optional) {
+            return undefined
+        }
+
+        const name = constructor.getConstructSignatures()[0].getReturnType().getSymbol()?.getName()
+        const type = checker.getTypeOfSymbol(parameter)
+
+        return name === undefined ? undefined : { name, type: optional ? type.getNonNullableType() : type }
+    }
+    const base  = config(target, true)
+    const child = config(source, false)
+
+    if (base === undefined || child === undefined || !(child.type.flags & (tsInstance.TypeFlags.Object | tsInstance.TypeFlags.Intersection)) ||
+        base.type.getProperties().length !== 0) {
+        return undefined
+    }
+
+    const indexes = checker.getIndexInfosOfType(base.type)
+    const empty   = indexes.some(({ keyType }) => keyType.flags & tsInstance.TypeFlags.String) &&
+        indexes.some(({ keyType }) => keyType.flags & tsInstance.TypeFlags.ESSymbol) &&
+        indexes.every(({ type }) => type.flags & (tsInstance.TypeFlags.Never | tsInstance.TypeFlags.Undefined))
+
+    const keys = child.type.getProperties().filter((key) => !(key.flags & tsInstance.SymbolFlags.Optional))
+        .map((key) => `'${checker.symbolToString(key)}'`)
+
+    return empty && keys.length > 0
+        ? `A value of type 'typeof ${base.name}' allows .new() without arguments, but ` +
+            `${child.name}.new() requires a config with ${keys.length === 1 ? "key" : "keys"} ${keys.join(", ")}.`
+        : undefined
+}
+
+function comparesProperty(chain: ts.DiagnosticMessageChain): boolean {
+    return chain.code === 2326 || chain.next?.some(comparesProperty) === true
+}
+
 export function rewriteConstructionFactoryComparison<Diagnostic extends ts.Diagnostic>(
     tsInstance: TypeScript,
     program: ts.Program,
@@ -97,7 +151,7 @@ export function rewriteConstructionFactoryComparison<Diagnostic extends ts.Diagn
     const { code, file, start, messageText } = diagnostic
 
     if ((code !== 2345 && code !== 2322) || file === undefined || start === undefined ||
-        typeof messageText === "string" || !messageText.next?.some((chain) => chain.code === 2326)) {
+        typeof messageText === "string" || !messageText.next?.some(comparesProperty)) {
         return diagnostic
     }
 
@@ -109,29 +163,40 @@ export function rewriteConstructionFactoryComparison<Diagnostic extends ts.Diagn
 
     const checker    = program.getTypeChecker()
     const contextual = checker.getContextualType(expression)
-    const source     = checker.getTypeAtLocation(expression).getProperty("new")
-    const target     = contextual === undefined ? undefined : (checker.getBaseConstraintOfType(contextual) ?? contextual).getProperty("new")
+    const sourceType = checker.getTypeAtLocation(expression)
+    const targetType = contextual === undefined ? undefined : (checker.getBaseConstraintOfType(contextual) ?? contextual).getNonNullableType()
+    const source     = sourceType.getProperty("new")
+    const target     = targetType?.getProperty("new")
 
-    if (source === undefined || target === undefined) {
+    if (source === undefined || target === undefined || targetType === undefined) {
         return diagnostic
     }
 
     const generated = (symbol: ts.Symbol): boolean => symbol.declarations?.some((declaration) =>
         tsInstance.isMethodDeclaration(declaration) && sourceViewFactories.has(declaration)) === true
 
-    if (!generated(source) && !generated(target)) {
+    const sourceFactory = checker.getTypeOfSymbol(source)
+    const targetFactory = checker.getTypeOfSymbol(target)
+    const hint          = requiredConfigHint(tsInstance, checker, sourceType, targetType)
+
+    if (hint === undefined && !generated(source) && !generated(target)) {
         return diagnostic
     }
 
     const shownName     = `Types of property '${checker.symbolToString(target)}' are incompatible.`
-    const sourceDisplay = factoryDisplay(tsInstance, checker, checker.getTypeOfSymbol(source), file)
-    const targetDisplay = factoryDisplay(tsInstance, checker, checker.getTypeOfSymbol(target), file)
+    const sourceDisplay = factoryDisplay(tsInstance, checker, sourceFactory, file)
+    const targetDisplay = factoryDisplay(tsInstance, checker, targetFactory, file)
 
     // The property text can collide with an unrelated collapsed span. Also
     // require the diagnostic to compare the exact factory signatures we found.
     const comparison = `Type '${sourceDisplay.shown}' is not assignable to type '${targetDisplay.shown}'.`
     const corrected  = `Type '${sourceDisplay.corrected}' is not assignable to type '${targetDisplay.corrected}'.`
-    const next       = messageText.next.map((chain) => {
+    let matched      = false
+    const rewrite    = (chain: ts.DiagnosticMessageChain): ts.DiagnosticMessageChain => {
+        if (chain.code !== 2326 && chain.next?.some(comparesProperty)) {
+            return { ...chain, next: chain.next.map(rewrite) }
+        }
+
         if (chain.code !== 2326 || chain.messageText !== shownName || chain.next === undefined) {
             return chain
         }
@@ -140,12 +205,21 @@ export function rewriteConstructionFactoryComparison<Diagnostic extends ts.Diagn
             ? { ...detail, messageText: corrected }
             : detail)
 
-        return details.some((detail, index) => detail !== chain.next?.[index])
-            ? { ...chain, messageText: "Types of property 'new' are incompatible.", next: details }
-            : chain
-    })
+        if (!details.some((detail, index) => detail !== chain.next?.[index])) {
+            return chain
+        }
 
-    return next.some((chain, index) => chain !== messageText.next?.[index])
-        ? { ...diagnostic, messageText: { ...messageText, next } }
-        : diagnostic
+        matched = true
+
+        return { ...chain, messageText: "Types of property 'new' are incompatible.", next: details }
+    }
+    const next = messageText.next.map(rewrite)
+
+    if (!matched) {
+        return diagnostic
+    }
+
+    const summary = hint === undefined ? messageText.messageText : `${hint} ${messageText.messageText}`
+
+    return { ...diagnostic, messageText: { ...messageText, messageText: summary, next } }
 }

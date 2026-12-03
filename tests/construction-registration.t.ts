@@ -62,9 +62,12 @@ it("registers a constructor with a required factory config after its base loses 
             return ctor
         }
 
+        declare function field(ctor?: typeof Atom): void
         registerFactory(Box)
-        const factory: typeof Atom = Box
+        field(Box)
+        class Metadata { atomClass: typeof Atom = Box }
     `)
+    const hint         = "A value of type 'typeof Atom' allows .new() without arguments, but Box.new() requires a config with key 'value'."
     const editorText   = `${consumer}\n\n${unsafe}`
     const published    = `${sourceImport.replace("./models.js", "./dist/models.js")}\n\n${registration}`
     const fixture      = await createTypeScriptFixture({
@@ -120,7 +123,8 @@ it("registers a constructor with a required factory config after its base loses 
 
         const incompatible = [
             { code: 2345, start: positionToLineOffset(editorText, editorText.lastIndexOf("registerFactory(Box)") + "registerFactory(".length) },
-            { code: 2322, start: positionToLineOffset(editorText, editorText.lastIndexOf("factory: typeof Atom")) }
+            { code: 2345, start: positionToLineOffset(editorText, editorText.lastIndexOf("field(Box)") + "field(".length) },
+            { code: 2322, start: positionToLineOffset(editorText, editorText.lastIndexOf("atomClass: typeof Atom")) }
         ]
         const diagnostics  = await diagnose(consumerFile)
 
@@ -129,6 +133,7 @@ it("registers a constructor with a required factory config after its base loses 
         for (const diagnostic of diagnostics) {
             t.match(diagnostic.text, /Types of property '["']?new["']?' are incompatible/)
             t.match(diagnostic.text, "<V>(props: BoxConfig<V>) => Box<V>")
+            t.match(diagnostic.text, hint)
         }
 
         await update(start, nameField)
@@ -155,6 +160,32 @@ it("registers a constructor with a required factory config after its base loses 
         )
 
         assertSuccessfulCommand(t, plainDeclarationConsumer, "use the factory types in a plain declaration consumer")
+
+        const otherFactory = trimIndent(`
+            import { mixin, Base } from "ts-mixin-class"
+
+            @mixin()
+            class Named extends Base { public label?: string }
+            const named: typeof Named = Box
+
+            class Plain {
+                static new(props?: Partial<Record<PropertyKey, never>>): Plain { return new Plain() }
+            }
+
+            const plain: typeof Plain = Box
+        `)
+
+        await writeFile(consumerFile, `${editorText}\n\n${otherFactory}`)
+
+        for (const args of [ [ "--noEmit" ], [] ]) {
+            const result = await runCommand("node", [ tsc, "-p", fixture.tsconfigFile, "--pretty", "false", ...args ], fixture.directory)
+
+            t.notEqual(result.exitCode, 0, "incompatible factories still fail")
+            t.equal(Array.from(result.stdout.matchAll(/error TS(2322|2345):/g)).length, 5, result.stdout)
+            t.equal(result.stdout.split(hint).length - 1, 3, "registration and metadata explain the required key")
+            t.notMatch(result.stdout, "typeof Named' allows .new()", "a nonempty config keeps its own diagnostic")
+            t.notMatch(result.stdout, "typeof Plain' allows .new()", "a user-defined factory keeps its own diagnostic")
+        }
     } finally {
         await session.close()
         await fixture.dispose()

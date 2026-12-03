@@ -295,9 +295,7 @@ export function wrapProgramDiagnostics(
     const processSemantic = (diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] => {
         // Match TS2545 on the checked class before relocation or remapping changes its span.
         const filtered  = diagnostics.filter((diagnostic) => !isInheritedConstructionBrandDiagnostic(tsInstance, program, diagnostic))
-        const relocated = relocate(filtered.map((diagnostic) => diagnosticRemapOf(diagnostic.file) === undefined
-            ? rewriteConstructionFactoryComparison(tsInstance, program, diagnostic)
-            : diagnostic))
+        const relocated = relocate(filtered.map((diagnostic) => rewriteConstructionFactoryComparison(tsInstance, program, diagnostic)))
 
         return rewriteNames(removeDuplicateConfigKeyDiagnostics(tsInstance, relocated, remapDiagnostics(tsInstance, relocated)))
     }

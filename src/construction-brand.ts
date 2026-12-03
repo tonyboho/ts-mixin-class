@@ -64,9 +64,13 @@ export function isInheritedConstructionBrandDiagnostic(
 
     const checker    = program.getTypeChecker()
     const constraint = checker.getBaseConstraintOfType(checker.getTypeAtLocation(base.expression))
-    const signatures = constraint?.getConstructSignatures()
+    return constraint !== undefined && hasConstructionBrand(tsInstance, checker, constraint)
+}
 
-    if (signatures?.length !== 1 || signatures[0].parameters.length !== 1) {
+export function hasConstructionBrand(tsInstance: TypeScript, checker: ts.TypeChecker, type: ts.Type): boolean {
+    const signatures = type.getConstructSignatures()
+
+    if (signatures.length !== 1 || signatures[0].parameters.length !== 1) {
         return false
     }
 

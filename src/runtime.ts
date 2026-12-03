@@ -76,6 +76,7 @@ export type MixinClassValue<
     (new (...args: any[]) => Instance)
     & ClassStatics<ReturnType<Factory>>
     & {
+        readonly prototype : Instance,
         readonly mix: <Base extends AnyConstructor<RequiredBase>>(base: Base) =>
             MixinApplication<Base, Instance, ReturnType<Factory>>
     }
@@ -96,6 +97,7 @@ export type ConstructionMixinClassValue<
 > =
     Omit<ClassStatics<ReturnType<Factory>>, "new">
     & {
+        readonly prototype : Instance,
         // The application drops the factory's inherited `new` for the same reason the value
         // form above does — otherwise it rides the intersection next to the FACTUAL base's
         // own generated `.new` (`ClassStatics<Base>` in MixinApplication) and wins overload

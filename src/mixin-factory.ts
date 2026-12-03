@@ -541,6 +541,11 @@ export function createMixinValueCastType(
         // inherits the permissive `Base.new` — it would win overload fallback next to the
         // generated `"new"<T>`), mirroring the non-generic `ConstructionMixinClassValue` omit.
         const factoryStatics = factory.createTypeReferenceNode(classStaticsLocalName, [ factoryReturnType ])
+        // Like a native generic class, Box<T> has a single prototype of type Box<any>.
+        const prototypeType = factory.createTypeReferenceNode(
+            ref.className,
+            typeParameters.map(() => factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword))
+        )
 
         return factory.createIntersectionTypeNode([
             ...(constructionNewType !== undefined ? [ constructionNewType ] : []),
@@ -552,7 +557,13 @@ export function createMixinValueCastType(
                     factory.createLiteralTypeNode(factory.createStringLiteral("new"))
                 ]),
             createMixinApplyType(tsInstance, declaration, typeParameters, instanceType, factoryReturnType),
-            ...metadataTypes
+            ...metadataTypes,
+            factory.createTypeLiteralNode([ factory.createPropertySignature(
+                [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
+                "prototype",
+                undefined,
+                prototypeType
+            ) ])
         ])
     }
 

@@ -187,6 +187,10 @@ export function addMixinConstructorMember(
         undefined
     )
 
+    // The parser sets this flag on declared fields. The TS2612 check reads it directly.
+    const nodeFlags = tsInstance.NodeFlags as typeof ts.NodeFlags & { Ambient: ts.NodeFlags }
+    ;(member as { flags: ts.NodeFlags }).flags |= nodeFlags.Ambient
+
     collapseSubtreeTextRange(tsInstance, member, generatedTextRange(sourceFile, declaration.members.end))
 
     return preserveTextRange(tsInstance, factory.createNodeArray([ ...members, member ]), members)

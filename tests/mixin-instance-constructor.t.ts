@@ -4,8 +4,9 @@ import path from "node:path"
 import { it } from "@bryntum/siesta/nodejs.js"
 import type { Test } from "@bryntum/siesta/nodejs.js"
 
-import { assertResponseBody, runTypeScriptServerRequest } from "./tsserver-util.js"
-import { assertSuccessfulCommand, createTypeScriptFixture, packageRoot, requiredFixtureSourceFile, runCommand, trimIndent } from "./util.js"
+import type { TextPosition } from "./tsserver-editor-util.js"
+import { assertResponseBody, positionToLineOffset, runTypeScriptServerRequest } from "./tsserver-util.js"
+import { assertSuccessfulCommand, commandOutput, createTypeScriptFixture, packageRoot, requiredFixtureSourceFile, runCommand, trimIndent } from "./util.js"
 
 const models = trimIndent(`
     import { mixin } from "ts-mixin-class"
@@ -88,6 +89,57 @@ const checks = trimIndent(`
 
     void [ label, graph, value, category, combined, indexed, checkTypes ]
 `)
+
+it("define-style fields report overwrites only for an actual field declaration", async (t: Test) => {
+    const mixins = await readFile(path.join(packageRoot, "tests/fixture-suite/src/mixin-declared-constructor.ts"), "utf8")
+    const plain  = trimIndent(`
+        import { mixin } from "ts-mixin-class"
+
+        @mixin()
+        class Marker {}
+
+        class A { x = 1 }
+        class B extends A { override x!: number }
+    `)
+    const cases  = [
+        { source: mixins, expected: [] },
+        { source: plain, expected: [ { code: 2612, start: positionToLineOffset(plain, plain.indexOf("x!")) } ] }
+    ]
+    const tsc    = path.join(packageRoot, "node_modules/typescript/bin/tsc")
+
+    for (const { source, expected } of cases) {
+        const fixture = await createTypeScriptFixture({
+            experimentalDecorators : false,
+            compilerOptions        : { target: "ESNext", module: "NodeNext", moduleResolution: "NodeNext", declaration: true, useDefineForClassFields: true },
+            sourceFiles            : [ { fileName: "model.ts", text: source } ]
+        })
+
+        try {
+            const file        = requiredFixtureSourceFile(fixture.sourceFiles, "model.ts")
+            const diagnostics = assertResponseBody<{ code: number, start: TextPosition }[]>(t, await runTypeScriptServerRequest(
+                fixture.directory,
+                file,
+                source,
+                "semanticDiagnosticsSync",
+                { file }
+            ))
+            t.equal(diagnostics.map(({ code, start }) => ({ code, start })), expected)
+
+            for (const args of [ [], [ "--noEmit" ] ]) {
+                const build = await runCommand("node", [ tsc, "-p", fixture.tsconfigFile, "--pretty", "false", ...args ], fixture.directory)
+                t.equal(build.exitCode === 0, expected.length === 0, commandOutput(build))
+                t.equal(
+                    build.stdout.match(/^.*error TS\d+:/gm) ?? [],
+                    expected.map(({ code, start }) =>
+                        `model.ts(${start.line},${start.offset}): error TS${code}:`),
+                    commandOutput(build)
+                )
+            }
+        } finally {
+            await fixture.dispose()
+        }
+    }
+})
 
 it("mixin instances expose their constructor's statics in both planes and in declarations", async (t: Test) => {
     const sourceText = `${models}\n\n${checks}`

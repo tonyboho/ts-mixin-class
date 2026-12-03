@@ -87,6 +87,26 @@ it("a manual .mix of a SAME-FILE mixin is rejected with TS990012 — both planes
     t.match(sourceViewOutput, "source.ts(14", "…at the same line")
 })
 
+it("a static getter cannot manually apply its program-local mixin through this", async (t: Test) => {
+    const { emit, sourceView } = await buildBothPlanes([ {
+        fileName : "source.ts",
+        text     : trimIndent(`
+            import { mixin } from "ts-mixin-class"
+
+            @mixin()
+            class Feature {
+                static get applied(): unknown {
+                    return [this["mix"], (() => this.mix(class {}))()]
+                }
+            }
+        `)
+    } ])
+
+    for (const result of [ emit, sourceView ]) {
+        t.equal(commandOutput(result).match(/error TS990012/g)?.length, 2, "both accesses are rejected")
+    }
+})
+
 // The `const K = Mixin.mix(Base)` shape (the old dynamic-base workaround) is the same
 // program-local application — banned identically, anchored on the `.mix` access.
 const constMix: TypeScriptFixtureSourceFile[] = [

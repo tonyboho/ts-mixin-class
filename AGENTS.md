@@ -626,7 +626,7 @@ Violating any of these produces confusing tsserver errors or crashes.
       identical through the property form. Remove the fallback when the pinned TS ships a fix.
     - **The factory's runtime class is a named DECLARATION, not a class expression**
       (`class __X$class extends base { … } return __X$class` in
-      `createMixinFactoryExpression`), precisely so a mixin's MEMBER decorators are legal in
+      `createMixinFactory`), precisely so a mixin's MEMBER decorators are legal in
       BOTH decorator modes — legacy (`experimentalDecorators`) decorators are TS1206 on
       class-EXPRESSION members. They run PER APPLICATION (canonical + each base-less
       consumer), the §1.18 static-block semantics, in both modes; consumer member decorators
@@ -1246,7 +1246,7 @@ force-types the value, and the generated `interface X extends Contract` *inherit
 members rather than checking the class against them. So `tsc` stayed silent on a mixin missing a
 required member while `--noEmit`/the IDE flagged it (TS2420). **Resolution — carry the `implements`
 clause on the factory's inner runtime class, don't touch the value/emit.**
-`createMixinFactoryExpression` builds the body as `class __X$class extends base implements
+`createMixinFactory` builds the body as `class __X$class extends base implements
 Contract1, … {…} return __X$class` (`mixinFactoryHeritageClauses` clones the mixin's own
 `implements` types onto the inner runtime class — a named DECLARATION, not an expression, so
 legacy member decorators stay legal). An `implements` clause is **type-only — erased in JS**, so

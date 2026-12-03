@@ -15,11 +15,7 @@ import {
     type ResolvedMixinRef,
     type TransformOptions
 } from "./model.js"
-import {
-    defineMixinClassLocalName,
-    generatedName,
-    mixinRuntimeClassSuffix
-} from "./naming.js"
+import { defineMixinClassLocalName } from "./naming.js"
 import { requiredBaseType } from "./heritage.js"
 import { createLinearizationPlanLiteral, linearizationMode } from "./linearization.js"
 import { mixinValueIdentifier } from "./entity-name.js"
@@ -49,7 +45,7 @@ import { getSourceFileFacts } from "./source-file-facts.js"
 import { cloneNode, hasModifier } from "./util.js"
 import { generatedTextRange, preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
-import { asMixinFactory, createMixinFactoryExpression, createMixinValueCastType, exportModifiersOf, interfaceHeritageClauses } from "./mixin-factory.js"
+import { asMixinFactory, createMixinFactory, createMixinValueCastType, exportModifiersOf, interfaceHeritageClauses } from "./mixin-factory.js"
 import { constructionDependencyRefs, createMixinDecorateCallback, expandSourceViewMixinClass } from "./mixin-source-view.js"
 
 // ---------------------------------------------------------------------------
@@ -372,32 +368,29 @@ export function expandMixinClass(
         interfaceDeclarationRange(declaration, interfaceMembers)
     )
 
+    const { expression, receiverAlias } = createMixinFactory(
+        tsInstance,
+        sourceFile,
+        declaration,
+        typeParameters,
+        ref.className,
+        context,
+        options,
+        declaresConstructor,
+        // A construction mixin with its OWN `static new` (§7.19): the
+        // runtime class declares that factory, so a DEPENDENCY's typed
+        // `new` must not constrain it — see `createBaseParameter`.
+        isConstructionMixin &&
+            facts.classesByDeclaration.get(declaration)?.hasStaticNew === true
+    )
+
     const factoryStatement = preserveTextRange(
         tsInstance,
         factory.createVariableStatement(
             factoryExportModifiers,
             factory.createVariableDeclarationList(
                 [
-                    factory.createVariableDeclaration(
-                        ref.localFactoryName,
-                        undefined,
-                        undefined,
-                        createMixinFactoryExpression(
-                            tsInstance,
-                            sourceFile,
-                            declaration,
-                            typeParameters,
-                            generatedName(ref.className, mixinRuntimeClassSuffix),
-                            context,
-                            options,
-                            declaresConstructor,
-                            // A construction mixin with its OWN `static new` (§7.19): the
-                            // runtime class declares that factory, so a DEPENDENCY's typed
-                            // `new` must not constrain it — see `createBaseParameter`.
-                            isConstructionMixin &&
-                                facts.classesByDeclaration.get(declaration)?.hasStaticNew === true
-                        )
-                    )
+                    factory.createVariableDeclaration(ref.localFactoryName, undefined, undefined, expression)
                 ],
                 tsInstance.NodeFlags.Const
             )
@@ -466,6 +459,7 @@ export function expandMixinClass(
 
     return [
         interfaceDeclaration,
+        ...(receiverAlias ? [ receiverAlias ] : []),
         factoryStatement,
         valueStatement,
         ...defaultExportStatement,

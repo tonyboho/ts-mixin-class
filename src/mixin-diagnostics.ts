@@ -246,16 +246,18 @@ export function pushManualMixinApplicationDiagnostics(
     facts: SourceFileFacts
 ): void {
     // Cheap prefilter: the walk only runs for files that both know some mixin by name
-    // (or can reach one through a namespace import) and textually mention `.mix` at all.
+    // (or can reach one through a namespace import) and textually mention the mix property.
     if ((context.byLocalName.size === 0 && context.crossFile === undefined) ||
-        !sourceFile.text.includes(".mix")
+        !/[.]mix|["'`]mix["'`]/.test(sourceFile.text)
     ) {
         return
     }
 
-    const visit = (node: ts.Node): void => {
-        if (tsInstance.isPropertyAccessExpression(node) &&
-            node.name.text === "mix" &&
+    const ancestors: ts.Node[] = []
+    const visit                = (node: ts.Node): void => {
+        if ((tsInstance.isPropertyAccessExpression(node) && node.name.text === "mix" ||
+            tsInstance.isElementAccessExpression(node) && tsInstance.isStringLiteralLike(node.argumentExpression) &&
+                node.argumentExpression.text === "mix" && unwrapParentheses(tsInstance, node.expression).kind === tsInstance.SyntaxKind.ThisKeyword) &&
             node.pos >= 0 && node.end >= 0
         ) {
             // A wrapped value (`(Logger).mix`) is the same application — unwrap before
@@ -270,11 +272,13 @@ export function pushManualMixinApplicationDiagnostics(
             // The dotted text is in `byLocalName` only when some class also `implements` it;
             // a bare `lib.Logger.mix(...)` use resolves through the namespace-import binding
             // and the registry directly.
-            const className = ref !== undefined && isProgramLocalMixinRef(ref, context)
-                ? ref.className
-                : ref === undefined
-                    ? namespaceQualifiedProgramMixinName(tsInstance, sourceFile, target, context, facts)
-                    : undefined
+            const className = target.kind === tsInstance.SyntaxKind.ThisKeyword
+                ? staticGetterMixinName(tsInstance, ancestors, facts)
+                : ref !== undefined && isProgramLocalMixinRef(ref, context)
+                    ? ref.className
+                    : ref === undefined
+                        ? namespaceQualifiedProgramMixinName(tsInstance, sourceFile, target, context, facts)
+                        : undefined
 
             if (className !== undefined) {
                 context.nativeDiagnostics.push(nativeDiagnosticOn(
@@ -287,10 +291,32 @@ export function pushManualMixinApplicationDiagnostics(
             }
         }
 
+        ancestors.push(node)
         tsInstance.forEachChild(node, visit)
+        ancestors.pop()
     }
 
     tsInstance.forEachChild(sourceFile, visit)
+}
+
+// A static getter has the public constructor as its receiver in emit. Its program-local
+// .mix is subject to the same rule as ClassName.mix, including inside lexical arrows.
+function staticGetterMixinName(tsInstance: TypeScript, ancestors: ts.Node[], facts: SourceFileFacts): string | undefined {
+    // The emit host may hand us a tree without parent pointers.
+    for (let index = ancestors.length - 1; index > 0; index--) {
+        const node = ancestors[index]!
+        if (tsInstance.isClassLike(node)) return undefined
+        if (!tsInstance.isFunctionLike(node) || tsInstance.isArrowFunction(node)) continue
+        if (ancestors[index + 1] && tsInstance.isComputedPropertyName(ancestors[index + 1]!)) continue
+
+        const owner = ancestors[index - 1]!
+        return tsInstance.isGetAccessorDeclaration(node) && hasModifier(tsInstance, node, tsInstance.SyntaxKind.StaticKeyword) &&
+            tsInstance.isClassDeclaration(owner) && facts.classesByDeclaration.get(owner)?.hasMixinDecorator
+            ? owner.name?.text
+            : undefined
+    }
+
+    return undefined
 }
 
 function unwrapParentheses(tsInstance: TypeScript, expression: ts.Expression): ts.Expression {

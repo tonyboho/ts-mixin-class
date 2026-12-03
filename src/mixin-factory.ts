@@ -13,6 +13,8 @@ import {
     metadataBaseLocalName,
     mixinClassValueLocalName,
     mixinFactoryLocalName,
+    generatedName,
+    mixinRuntimeClassSuffix,
     runtimeMixinClassLocalName
 } from "./naming.js"
 import { implementsTypes, requiredBaseType } from "./heritage.js"
@@ -35,7 +37,7 @@ import {
     localMixinRefs
 } from "./mixin-refs.js"
 import { reduceTransitiveMixinHeritageTypes } from "./transitive-heritage-workaround.js"
-import { deepCloneNode, hasModifier, stripVarianceAnnotations } from "./util.js"
+import { cloneNode, deepCloneNode, hasModifier, stripVarianceAnnotations } from "./util.js"
 import { preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
 
@@ -46,17 +48,17 @@ import type { TypeScript } from "./util.js"
 // type), and the shared heritage/base-parameter tail. The orchestrator and the source-view
 // plane live in `mixin-expand.ts` / `mixin-source-view.ts`.
 
-export function createMixinFactoryExpression(
+export function createMixinFactory(
     tsInstance: TypeScript,
     sourceFile: ts.SourceFile,
     declaration: ts.ClassDeclaration,
     typeParameters: ts.TypeParameterDeclaration[] | undefined,
-    runtimeClassName: string,
+    className: string,
     context: FileMixinContext,
     options: TransformOptions,
     declaresConstructor: boolean,
     replaceDependencyStaticNew = false
-): ts.FunctionExpression {
+): { expression: ts.FunctionExpression, receiverAlias?: ts.TypeAliasDeclaration } {
     const factory = tsInstance.factory
 
     // The runtime class is a named DECLARATION (`class __X$class extends base { … }` +
@@ -71,8 +73,22 @@ export function createMixinFactoryExpression(
     // pin places it on the mixin's declaration line — without it the synthetic (pos -1) name
     // has no real position for the diagnostic (and the emit source map would drift the class
     // onto whatever entry happens to precede it).
-    const members      = mixinRuntimeMembers(tsInstance, sourceFile, declaration, options)
-    const runtimeClass = preserveTextRange(
+    const runtimeClassName = generatedName(className, mixinRuntimeClassSuffix)
+    const runtimeMembers   = mixinRuntimeMembers(tsInstance, sourceFile, declaration, options)
+    const receiverType     = factory.createUniqueName("__MixinStaticReceiver")
+    const members          = tsInstance.visitNodes(
+        runtimeMembers,
+        (member) =>
+            tsInstance.isGetAccessorDeclaration(member) && member.body && hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword)
+                ? typeStaticGetterReceiver(tsInstance, member, member.body, receiverType)
+                : member,
+        tsInstance.isClassElement
+    )
+    // Bind the public name outside the factory parameter and all getter-local scopes.
+    const receiverAlias = members !== runtimeMembers
+        ? factory.createTypeAliasDeclaration(undefined, receiverType, undefined, factory.createTypeQueryNode(factory.createIdentifier(className)))
+        : undefined
+    const runtimeClass  = preserveTextRange(
         tsInstance,
         factory.createClassDeclaration(
             undefined,
@@ -98,7 +114,7 @@ export function createMixinFactoryExpression(
         ? createFactoryReturnType(tsInstance, declaration, typeParameters, context)
         : undefined
 
-    return factory.createFunctionExpression(
+    const expression = factory.createFunctionExpression(
         undefined,
         undefined,
         undefined,
@@ -126,6 +142,8 @@ export function createMixinFactoryExpression(
             true
         )
     )
+
+    return { expression, receiverAlias }
 }
 
 // The factory's EXPLICIT return annotation: `AnyConstructor<X<T>> & { …own statics… } &
@@ -335,6 +353,75 @@ function mixinFactoryHeritageClauses(
             contracts.map((contract) => cloneExpressionWithTypeArguments(tsInstance, contract))
         )
     ]
+}
+
+// The factory's inner class inherits the base factory signature. A getter can run on
+// the public mixin or a subclass, so give its actual receiver the public static type.
+// One binding preserves control-flow narrowing across repeated reads of its properties.
+function typeStaticGetterReceiver(
+    tsInstance: TypeScript,
+    getter: ts.GetAccessorDeclaration,
+    body: ts.Block,
+    receiverType: ts.Identifier
+): ts.GetAccessorDeclaration {
+    const factory   = tsInstance.factory
+    const receiver  = factory.createUniqueName("__receiver")
+    const reference = (node: ts.Node) => preserveTextRange(tsInstance, cloneNode(tsInstance, receiver), node)
+    // In a type query TypeScript parses `this` as an identifier, including in `typeof this.key`.
+    const typeQueryName = (name: ts.EntityName): ts.EntityName => tsInstance.isQualifiedName(name)
+        ? factory.updateQualifiedName(name, typeQueryName(name.left), name.right)
+        : name.text === "this" ? reference(name) : name
+
+    const result = tsInstance.transform(body, [ (context) => {
+        const visit = (node: ts.Node): ts.Node => {
+            if (node.kind === tsInstance.SyntaxKind.ThisKeyword) {
+                return reference(node)
+            }
+            if (tsInstance.isClassLike(node)) {
+                // Heritage expressions are evaluated by the enclosing getter.
+                return tsInstance.visitEachChild(node, (child) => tsInstance.isHeritageClause(child) ? visit(child) : child, context)
+            }
+            if (tsInstance.isFunctionLike(node) && !tsInstance.isArrowFunction(node)) {
+                // A computed method name runs outside the method's own 'this' scope.
+                return tsInstance.visitEachChild(node, (child) => tsInstance.isComputedPropertyName(child) ? visit(child) : child, context)
+            }
+            if (tsInstance.isTypeQueryNode(node)) {
+                return factory.updateTypeQueryNode(node, typeQueryName(node.exprName), tsInstance.visitNodes(node.typeArguments, visit, tsInstance.isTypeNode))
+            }
+
+            return tsInstance.visitEachChild(node, visit, context)
+        }
+        return (block) => tsInstance.visitEachChild(block, visit, context)
+    } ])
+    const rewritten = result.transformed[0]
+    result.dispose()
+
+    if (rewritten === body) return getter
+
+    const binding        = factory.createVariableStatement(undefined, factory.createVariableDeclarationList(
+        [
+            factory.createVariableDeclaration(
+                receiver,
+                undefined,
+                undefined,
+                factory.createAsExpression(factory.createThis(), factory.createTypeReferenceNode(receiverType))
+            )
+        ],
+        tsInstance.NodeFlags.Const
+    ))
+    const statements     = [ ...rewritten.statements ]
+    const firstStatement = statements.findIndex((statement) =>
+        !tsInstance.isExpressionStatement(statement) || !tsInstance.isStringLiteral(statement.expression))
+    statements.splice(firstStatement, 0, binding)
+
+    return factory.updateGetAccessorDeclaration(
+        getter,
+        getter.modifiers,
+        getter.name,
+        getter.parameters,
+        getter.type,
+        factory.updateBlock(rewritten, statements)
+    )
 }
 
 function mixinRuntimeMembers(

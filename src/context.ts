@@ -318,8 +318,7 @@ function addImportedMixinRefs(
                 continue
             }
 
-            const key        = registryKey(imported.resolvedFileName, imported.importedName)
-            const registered = crossFile.registry.get(key)
+            const registered = crossFile.registry.get(registryKey(imported.resolvedFileName, imported.importedName))
 
             if (registered === undefined) {
                 continue
@@ -352,7 +351,7 @@ function addImportedMixinRefs(
             )
 
             const ref: ResolvedMixinRef = {
-                key,
+                key              : registryKey(registered.fileName, registered.name),
                 className        : registered.name,
                 localValueName,
                 localFactoryName : generatedName(localName, mixinFactorySuffix),
@@ -392,7 +391,7 @@ function addImportedMixinRefs(
             }
 
             context.byLocalName.set(localName, ref)
-            context.byKey.set(key, ref)
+            context.byKey.set(ref.key, ref)
         }
     }
 
@@ -446,8 +445,7 @@ function addQualifiedMixinRefs(
             continue
         }
 
-        const key        = registryKey(binding.resolvedFileName, memberName)
-        const registered = crossFile.registry.get(key)
+        const registered = crossFile.registry.get(registryKey(binding.resolvedFileName, memberName))
 
         if (registered === undefined) {
             continue
@@ -483,7 +481,7 @@ function addQualifiedMixinRefs(
         )
 
         const ref: ResolvedMixinRef = {
-            key,
+            key              : registryKey(registered.fileName, registered.name),
             className        : registered.name,
             localValueName,
             localFactoryName : generatedName(aliasBase, mixinFactorySuffix),
@@ -520,8 +518,8 @@ function addQualifiedMixinRefs(
 
         context.byLocalName.set(dotted, ref)
 
-        if (!context.byKey.has(key)) {
-            context.byKey.set(key, ref)
+        if (!context.byKey.has(ref.key)) {
+            context.byKey.set(ref.key, ref)
         }
     }
 }

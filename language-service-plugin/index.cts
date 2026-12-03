@@ -360,7 +360,7 @@ function init(modules: { typescript: typeof import("typescript") }): ts.server.P
         // neither read nor meaningfully use. Same policy as the navigation-span filtering above:
         // what the transform generates never surfaces in the editor UI.
         const isGeneratedHelperName = (name: string): boolean =>
-            /^__.+\$(base|empty|mixin)$/.test(name) ||
+            /^__.+\$(base|empty|mixin|apply)$/.test(name) ||
             /^(__defineMixinClass__|__Empty__|__mixinChain__|__mixinChainLinearized__|__mixinBase)$/.test(name)
 
         const baseGetCompletionsAtPosition = ls.getCompletionsAtPosition.bind(ls)

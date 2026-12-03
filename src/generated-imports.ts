@@ -13,6 +13,8 @@ import {
     emptyLocalName,
     metadataBaseImportName,
     metadataBaseLocalName,
+    mixinApplyMemberLocalName,
+    mixinApplyMemberName,
     mixinApplicationName,
     mixinApplicationLocalName,
     mixinChainName,
@@ -245,6 +247,7 @@ function helperImportCandidates(options: TransformOptions): NamedImportElement[]
         { typeOnly: true,  importedName: anyConstructorName,   localName: anyConstructorLocalName },
         { typeOnly: true,  importedName: classStaticsName,     localName: classStaticsLocalName },
         { typeOnly: true,  importedName: mixinApplicationName, localName: mixinApplicationLocalName },
+        { typeOnly: true,  importedName: mixinApplyMemberName, localName: mixinApplyMemberLocalName },
         { typeOnly: true,  importedName: mixinFactoryName,     localName: mixinFactoryLocalName },
         ...(options.staticCollisionCheck === false
             ? []

@@ -55,6 +55,8 @@ export type ConflictingInstanceKeys<Combined> = {
             : never
 }[keyof Combined]
 
+export type MixinApplyMember<Apply> = { readonly mix: Apply }
+
 export type RuntimeMixinClass<RequiredBase extends object = object> = {
     readonly [factory]      : MixinFactory,
     readonly [requirements] : readonly RuntimeMixinClass[],

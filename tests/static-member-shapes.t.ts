@@ -43,6 +43,10 @@ it("generic and overloaded static methods plus symbol/static accessors survive m
                 return value
             }
 
+            static join(prefix: string = "", suffix: string, separator: string = "-"): string {
+                return prefix + separator + suffix
+            }
+
             static get current(): string {
                 return this.state
             }
@@ -72,6 +76,14 @@ it("generic and overloaded static methods plus symbol/static accessors survive m
         function typeOnlyChecks(): void {
             // @ts-expect-error overloads accept only string or number
             Consumer.parse(true)
+
+            const ctor = new StaticShapes().constructor
+            const joined: string = ctor.join(undefined, "x")
+            void joined
+            // @ts-expect-error only the overloads are public
+            ctor.parse(Math.random() > 0.5 ? "x" : 1)
+            // @ts-expect-error the second argument is required
+            ctor.join("x")
 
             // @ts-expect-error the static accessor remains string-valued
             Consumer.current = 1

@@ -129,6 +129,10 @@ export function cloneOptionalNodeArray<Node extends ts.Node>(
     return tsInstance.factory.createNodeArray(nodes.map((node) => cloneNode(tsInstance, node)))
 }
 
+export function hasInstanceAccessor(tsInstance: TypeScript, members: readonly (ts.ClassElement | ts.TypeElement)[]): boolean {
+    return members.some((member) => tsInstance.isAccessor(member) && !hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword))
+}
+
 export function hasModifier(
     tsInstance: TypeScript,
     node: ts.Node,

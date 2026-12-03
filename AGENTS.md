@@ -58,6 +58,9 @@ the dependencies' already-materialized linearizations, with **no** good-head sea
   `[ L[d1], …, L[dk], [d1..dk] ]`; all are already values in the file, so the plan is pure
   integers — **no transitive imports**, so it is cross-package safe (`runtime.ts`
   `requirementMergeSources`).
+- A mixin reached through a re-export and through its declaring module has one C3 identity.
+  Resolve imports through their public specifiers, then use the declaring file and export name
+  as the key for both direct refs and registry edges. The runtime deduplicates by class identity.
 - **Load-bearing invariant.** Plan offsets index into `L[d_i]`, whose order is deterministic
   from the DAG via the same C3. The compiler reconstructs that order in key space; the runtime
   array (built by the dep's own plan) is identical — so integer offsets line up **without any
@@ -349,7 +352,9 @@ Violating any of these produces confusing tsserver errors or crashes.
    program-local manual-`.mix` BAN (TS990012): the node is deleted — a source-view mixin value
    carries no `mix` member at all (the collapsed scaffold could never support navigation:
    go-to-definition landed on the collapsed span; find-all-references on `mix` crashed the
-   server resolving entity names against the scopeless `{-1,-1}` node). (b) **Generic construction
+   server resolving entity names against the scopeless `{-1,-1}` node). The later cross-package
+   registration fix keeps that ban and gives the static side a property declared in the library,
+   with its generic call signature in a separate off-screen interface (see TS990012 below). (b) **Generic construction
    `static new<T>`** (`construction-config.ts`) — the overload `deepCloneNode`s the class type
    parameters (which keep source positions while the method sits at a tiny synthetic range);
    collapse just the cloned type parameters to `{pos:-1, end:-1}` (they normalise into the
@@ -611,13 +616,17 @@ Violating any of these produces confusing tsserver errors or crashes.
       `.mix` mention + cross-file context — a consumer importing the mixin has no decorator
       import / `implements`, so without the gate widening the scan never ran (this was also WHY
       cross-file `.mix` "worked" in emit and TS2339'd in source view: the file was never
-      transformed). (2) The source-view `.mix` APPLY TYPE is DELETED (see invariant #8(a),
+      transformed). (2) **Superseded (kept for context):** The source-view `.mix` APPLY TYPE is DELETED (see invariant #8(a),
       superseded): a source-view mixin value carries NO `mix` member, so a banned use there is
       TS2339 + TS990012 while emit (whose value cast keeps `mix` for external consumers —
       `MixinClassValue` / the generic inline apply type) reports the ban alone; both planes
       agree on TS990012. The dependency-statics `Omit<…, "mix">` in the source-view metadata
       cast STAYS — inheriting a dependency's `mix` would be both a type lie and a hole in the
-      ban. Guard: `manual-mix-ban.t.ts`, `tsserver-diagnostics.t.ts` (code rides through the
+      ban. The current source view supplies its own `MixinApplyMember<__X$apply>` for structural
+      comparison with published declarations. The separate callable interface defers its
+      reference to the instance while the class heritage is resolved. The property name lives
+      in the library so definition and references have a real target; TS990012 still diagnoses
+      direct local use. Guard: `manual-mix-ban.t.ts`, `tsserver-diagnostics.t.ts` (code rides through the
       IDE), `declaration-fixture-suite/src/package-manual-mix*.t.ts` (the allowed side).
     - **`this`-typed accessors fall back to a PROPERTY signature in the generated interface**
       (`containsThisType` in `interface-members.ts`): a `this` type anywhere inside an
@@ -1289,6 +1298,15 @@ nest further — `Omit<ClassStatics<…>>` chains hit the checker's instantiatio
 default inferred `typeof __X$class` is a flat class type. Guards: `isolated-declarations.t.ts`
 (incl. a cross-package PLUGIN-LESS consumer via the `Mix<M, B>` recipe — the public helper in
 `base.ts`), and the declaration corpus builds with the option on.
+
+**Superseded (kept for context):** The original gate above covered only `isolatedDeclarations`.
+It also applies when a factory composes multiple bases and inherits a mixin accessor. TypeScript
+6.0.3 can crash serializing the anonymous class's merged accessor symbol. The explicit annotation
+keeps the public instance name and allows incompatible inherited getters to receive TS2320 on the
+class name. The emitted instance interface also types its `["constructor"]` from declared own and
+inherited statics: referring to the inferred mixin value there can form a cycle when a graph
+registers classes that reference that same graph. The class bodies retain their own constructor
+type. Guard: `source-transform-cross-package-linearization.t.ts`.
 
 ## Static member collisions (one rule, two carriers)
 

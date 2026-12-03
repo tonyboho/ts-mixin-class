@@ -1,10 +1,10 @@
-import { readFile, readdir } from "node:fs/promises"
+import { readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { it } from "@bryntum/siesta/nodejs.js"
 import type { Test } from "@bryntum/siesta/nodejs.js"
 
-import { commandOutput, createTypeScriptFixture, packageRoot, requiredFixtureSourceFile, runCommand } from "./util.js"
+import { assertSuccessfulCommand, commandOutput, createTypeScriptFixture, packageRoot, requiredFixtureSourceFile, runCommand, trimIndent } from "./util.js"
 import type { TypeScriptFixtureSourceFile } from "./util.js"
 import { assertResponseBody, runTypeScriptServerRequest } from "./tsserver-util.js"
 
@@ -319,6 +319,107 @@ it("detects a mixin-only cross-package linearization conflict (no consumer)", as
             "Cannot linearize mixin classes with the C3 algorithm",
             `... with the C3 conflict diagnostic:\n${output}`
         )
+    } finally {
+        await fixture.dispose()
+    }
+})
+
+it("a local diamond registers both generic constructors from a published barrel", async (t: Test) => {
+    const corpus    = path.join(packageRoot, "tests/fixture-suite/src")
+    const files     = await Promise.all([ "graph-contract-models.ts", "graph-contract.ts" ].map(async fileName =>
+        ({ fileName, text: await readFile(path.join(corpus, fileName), "utf8") })))
+    const published = await buildDeclarationPackage(t, "contracts", files)
+    const models    = (await readFile(path.join(corpus, "graph-storage.ts"), "utf8"))
+        .replace('"./graph-contract.js"', '"contracts/graph-contract"')
+    const checks    = trimIndent(`
+        const classes = Engine.new().registerAtomClasses({ boxClass: Storage, calculationClass: Formula })
+        const box = classes.boxClass.new<number>({ value: 7 })
+        const number: number = box.read()
+        const text: string = classes.calculationClass.new<string>({ compute: () => "ok" }).calculate()
+        const graph: Engine = box.constructor.graph
+        // @ts-expect-error a numeric box preserves its result type
+        const wrongBox: string = box.read()
+        // @ts-expect-error a calculation preserves its result type
+        const wrongCalculation: number = classes.calculationClass.new<string>({ compute: () => "ok" }).calculate()
+        // @ts-expect-error Storage has no calculate method
+        Engine.new().registerAtomClasses({ boxClass: Storage, calculationClass: Storage })
+
+        function checkApplySignature(apply: (typeof Storage)["mix"]) {
+            class Seed { label: string = "seed" }
+            const Applied = apply<number, typeof Seed>(Seed)
+            const value: number = new Applied().read()
+            const label: string = new Applied().label
+            // @ts-expect-error the application preserves its instance type
+            const wrong: string = new Applied().read()
+        }
+    `)
+    const source    = models + "\nfunction checkTypes() {\n" + checks + "\n}"
+    const fixture   = await createTypeScriptFixture({
+        experimentalDecorators : false,
+        compilerOptions        : { module: "NodeNext", moduleResolution: "NodeNext", target: "ESNext", declaration: true, useDefineForClassFields: true },
+        sourceFiles            : [ { fileName: "models.ts", text: source } ],
+        extraFiles             : [ ...published, {
+            fileName : "inspect.ts",
+            text     : 'import { Engine, Storage, Formula } from "./dist/models.js"\n' + checks
+        } ]
+    })
+
+    try {
+        const file = requiredFixtureSourceFile(fixture.sourceFiles, "models.ts")
+        t.equal(
+            assertResponseBody<unknown[]>(t, await runTypeScriptServerRequest(
+                fixture.directory,
+                file,
+                source,
+                "semanticDiagnosticsSync",
+                { file }
+            )),
+            [],
+            "tsserver accepts both local constructors"
+        )
+        for (const args of [ [ "--noEmit" ], [] ]) {
+            assertSuccessfulCommand(
+                t,
+                await runCommand("node", [ tscBinary, "-p", fixture.tsconfigFile, ...args ], fixture.directory),
+                "typecheck registration against the producer declarations"
+            )
+        }
+        assertSuccessfulCommand(
+            t,
+            await runCommand("node", [ tscBinary, "--ignoreConfig", "--strict", "--module", "NodeNext", "--noEmit", "inspect.ts" ], fixture.directory),
+            "a separate consumer can use the emitted declarations without a transformer"
+        )
+        const runtime = trimIndent(`
+            import assert from "node:assert/strict"
+            import { requirements } from "ts-mixin-class/base"
+            import { Atom, Box } from "contracts/graph-contract"
+            import { StoredAtom, Storage } from "./dist/models.js"
+
+            assert.equal(StoredAtom[requirements][0], Atom)
+            assert.equal(Box[requirements][0], Atom)
+            assert.deepEqual(Storage[requirements], [StoredAtom, Box])
+            assert.equal(Storage.new({ value: 7 }).read(), 7)
+        `)
+        assertSuccessfulCommand(
+            t,
+            await runCommand("node", [ "--input-type=module", "-e", runtime ], fixture.directory),
+            "import verifies the C3 replay using a single shared Atom"
+        )
+
+        const narrow = models + "\n" + trimIndent(`
+            @mixin()
+            class Narrow implements Atom {
+                get graph(): Engine { return this.constructor.graph as Engine }
+            }
+            @mixin()
+            class Conflicting<V> implements Narrow, Box<V> {}
+        `)
+        await writeFile(file, narrow)
+        const build = await runCommand("node", [ tscBinary, "-p", fixture.tsconfigFile, "--pretty", "false" ], fixture.directory)
+        const line  = narrow.slice(0, narrow.indexOf("class Conflicting")).split("\n").length
+        t.equal(build.exitCode, 2, commandOutput(build))
+        t.equal(build.stdout.match(/^.*error TS\d+:/gm), [ `models.ts(${line},7): error TS2320:` ], commandOutput(build))
+        t.match(build.stdout, "Named property 'graph'", "the inherited getter contracts disagree")
     } finally {
         await fixture.dispose()
     }

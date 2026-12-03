@@ -270,6 +270,7 @@ export function registryCacheKey(
                     : `${entry.requiredBaseOrigin.fileName}>${entry.requiredBaseOrigin.exportedName}>${entry.requiredBaseOrigin.specifier}`,
                 // The declared static names gate (and name) a consumer's collision checks.
                 entry.staticNames?.join(",") ?? "?",
+                String(!!entry.hasInstanceAccessor),
                 entry.dependencies.join(","),
                 entry.configProperties.map((property) => {
                     return `${property.name}:${String(property.optional)}`

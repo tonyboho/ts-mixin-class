@@ -20,7 +20,7 @@ import {
     type RegisteredMixin,
     type TransformOptions
 } from "./model.js"
-import { normalizePath, shouldSkipFileName } from "./util.js"
+import { hasInstanceAccessor, normalizePath, shouldSkipFileName } from "./util.js"
 import { exportedConfigAliasAvailable, exportedConfigAliasEligible } from "./construction-config.js"
 import { collectDeclarationFileConstructionBases, collectDeclarationFileMixinCandidates, type DeclarationMetaResolution } from "./registry-declaration-file.js"
 import { getSourceFileFacts, type ClassFacts, type SourceFileFacts } from "./source-file-facts.js"
@@ -101,6 +101,7 @@ export function buildMixinRegistry(
                 : undefined,
             constructionEnabled     : candidate.constructionEnabled,
             staticNames             : candidate.staticNames,
+            hasInstanceAccessor     : candidate.hasInstanceAccessor,
             configProperties        : candidate.configProperties,
             configRequiresArgument  : candidate.configRequiresArgument,
             configAliasAvailable    : candidate.configAliasAvailable,
@@ -160,11 +161,13 @@ export function buildMixinRegistry(
         const importMap = importMapOf(candidate.sourceFile)
 
         for (const dependencyName of candidate.dependencyNames) {
-            const resolvedKey = dependencyCandidateKeys(fileName, dependencyName, importMap)
-                .find((candidateKey) => registry.has(candidateKey))
+            const dependency = dependencyCandidateKeys(fileName, dependencyName, importMap)
+                .map((key) => registry.get(key))
+                .find((entry) => entry !== undefined)
 
-            if (resolvedKey !== undefined) {
-                entry.dependencies.push(resolvedKey)
+            if (dependency !== undefined) {
+                // A barrel is another route to the same runtime class in the C3 graph.
+                entry.dependencies.push(registryKey(dependency.fileName, dependency.name))
                 continue
             }
 
@@ -403,6 +406,7 @@ export type Candidate = {
     // `.d.ts` mixins only — see `RegisteredMixin.constructionEnabled`.
     constructionEnabled?      : boolean,
     // Source-file mixins only — see `RegisteredMixin.staticNames`.
+    hasInstanceAccessor?      : boolean,
     staticNames?              : string[],
     configProperties          : ConfigProperty[],
     // `.d.ts` construction mixins only — see `RegisteredMixin.configRequiresArgument`.
@@ -895,6 +899,7 @@ function collectSourceFileMixinCandidates(
             requiredBaseIsPackageBase : classFacts.extendsType !== undefined &&
                 isPackageBaseExpression(tsInstance, classFacts.extendsType.expression, options, facts),
             staticNames             : [ ...classFacts.staticNames ].sort(),
+            hasInstanceAccessor     : hasInstanceAccessor(tsInstance, classFacts.declaration.members),
             configProperties        : classFacts.configProperties,
             declarationHeritage     : false,
             defaultExport           : classFacts.defaultExport,

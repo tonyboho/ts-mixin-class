@@ -5,13 +5,13 @@ import { heritageTypeToTypeReference } from "./expand-util.js"
 import { deepCloneNode, stripVarianceAnnotations } from "./util.js"
 import type { TypeScript } from "./util.js"
 
-export function createMixinApplyType(
+export function createMixinApplySignature(
     tsInstance: TypeScript,
     declaration: ts.ClassDeclaration,
-    typeParameters: ts.TypeParameterDeclaration[] | undefined,
+    typeParameters: readonly ts.TypeParameterDeclaration[] | undefined,
     instanceType: ts.TypeNode,
     staticsType: ts.TypeNode
-): ts.TypeLiteralNode {
+): ts.FunctionTypeNode {
     const factory               = tsInstance.factory
     const baseTypeParameterName = mixinApplyBaseTypeParameterName(declaration)
     const requiredBase          = requiredBaseType(tsInstance, declaration)
@@ -33,41 +33,34 @@ export function createMixinApplyType(
         (typeParameter) => typeParameter.default !== undefined
     ) ?? false
 
-    return factory.createTypeLiteralNode([
-        factory.createPropertySignature(
-            [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
-            "mix",
-            undefined,
-            factory.createFunctionTypeNode(
-                [
-                    ...(typeParameters?.map((typeParameter) => {
-                        // A function-type position: variance annotations must not ride along (TS1274).
-                        return stripVarianceAnnotations(tsInstance, deepCloneNode(tsInstance, typeParameter))
-                    }) ?? []),
-                    factory.createTypeParameterDeclaration(
-                        undefined,
-                        baseTypeParameterName,
-                        baseConstraint(),
-                        ownTypeParametersHaveDefault ? baseConstraint() : undefined
-                    )
-                ],
-                [
-                    factory.createParameterDeclaration(
-                        undefined,
-                        undefined,
-                        "base",
-                        undefined,
-                        factory.createTypeReferenceNode(baseTypeParameterName, undefined)
-                    )
-                ],
-                factory.createTypeReferenceNode(mixinApplicationLocalName, [
-                    factory.createTypeReferenceNode(baseTypeParameterName, undefined),
-                    instanceType,
-                    staticsType
-                ])
+    return factory.createFunctionTypeNode(
+        [
+            ...(typeParameters?.map((typeParameter) => {
+                // A function-type position: variance annotations must not ride along (TS1274).
+                return stripVarianceAnnotations(tsInstance, deepCloneNode(tsInstance, typeParameter))
+            }) ?? []),
+            factory.createTypeParameterDeclaration(
+                undefined,
+                baseTypeParameterName,
+                baseConstraint(),
+                ownTypeParametersHaveDefault ? baseConstraint() : undefined
             )
-        )
-    ])
+        ],
+        [
+            factory.createParameterDeclaration(
+                undefined,
+                undefined,
+                "base",
+                undefined,
+                factory.createTypeReferenceNode(baseTypeParameterName, undefined)
+            )
+        ],
+        factory.createTypeReferenceNode(mixinApplicationLocalName, [
+            factory.createTypeReferenceNode(baseTypeParameterName, undefined),
+            instanceType,
+            staticsType
+        ])
+    )
 }
 
 function mixinApplyBaseTypeParameterName(declaration: ts.ClassDeclaration): string {

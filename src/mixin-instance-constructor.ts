@@ -92,11 +92,9 @@ function constructorPropertyName(tsInstance: TypeScript): ts.ComputedPropertyNam
 
 function constructorType(
     tsInstance: TypeScript,
-    className: string
+    classType: ts.TypeNode
 ): ts.TypeReferenceNode {
-    return tsInstance.factory.createTypeReferenceNode(mixinInstanceConstructorLocalName, [
-        tsInstance.factory.createTypeQueryNode(tsInstance.factory.createIdentifier(className))
-    ])
+    return tsInstance.factory.createTypeReferenceNode(mixinInstanceConstructorLocalName, [ classType ])
 }
 
 function couldIndexConstructor(tsInstance: TypeScript, type: ts.TypeNode | undefined): boolean {
@@ -155,7 +153,7 @@ export function mixinConstructorSignature(
     tsInstance: TypeScript,
     sourceFile: ts.SourceFile,
     declaration: ts.ClassDeclaration,
-    className: string
+    classType: ts.TypeNode
 ): ts.PropertySignature {
     const factory = tsInstance.factory
 
@@ -165,7 +163,7 @@ export function mixinConstructorSignature(
             [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
             constructorPropertyName(tsInstance),
             undefined,
-            constructorType(tsInstance, className)
+            constructorType(tsInstance, classType)
         ),
         generatedTextRange(sourceFile, declaration.members.end)
     )
@@ -183,7 +181,7 @@ export function addMixinConstructorMember(
         [ factory.createToken(tsInstance.SyntaxKind.DeclareKeyword), factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
         constructorPropertyName(tsInstance),
         undefined,
-        constructorType(tsInstance, className),
+        constructorType(tsInstance, factory.createTypeQueryNode(factory.createIdentifier(className))),
         undefined
     )
 

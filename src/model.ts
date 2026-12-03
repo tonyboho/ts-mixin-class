@@ -97,6 +97,7 @@ export type RegisteredMixin = {
     // check is generated for the pair — and name the colliding member when they do.
     // Undefined for a `.d.ts` mixin: its statics are unknown here, so every pair it takes
     // part in is checked at the type level.
+    hasInstanceAccessor?      : boolean,
     staticNames?              : string[],
     configProperties          : ConfigProperty[],
     // `.d.ts` mixins only: the published `"new"(props: …)` parameter is REQUIRED. The

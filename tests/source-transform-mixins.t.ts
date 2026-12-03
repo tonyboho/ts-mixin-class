@@ -143,7 +143,7 @@ it("expands an imported class-level @mixin() class into interface + factory + co
         "…and returns it by name"
     )
     t.match(printed, "static staticHelper", "Static members stay in the factory body")
-    t.notMatch(printedInterface(printed), "staticHelper", "Static members are not in the interface")
+    t.notOk(interfaceMembers.includes("staticHelper"), "staticHelper is only accessible through the constructor")
     t.match(
         printed,
         "__defineMixinClass__(\"SourceClass\", __SourceClass$mixin as unknown as __MixinFactory__, []) as unknown as " +
@@ -583,13 +583,6 @@ function memberName(member: ts.TypeElement): string {
 
 function hasExportModifier(node: ts.InterfaceDeclaration): boolean {
     return node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false
-}
-
-function printedInterface(printed: string): string {
-    const start = printed.indexOf("interface ")
-    const end   = printed.indexOf("}", start)
-
-    return printed.slice(start, end + 1)
 }
 
 // The whole transformed MIXIN output must COMPILE (moved here from the consumer

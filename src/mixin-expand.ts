@@ -42,10 +42,10 @@ import { inheritedConstructionBase } from "./implicit-required-base.js"
 import { canDeclareMixinConstructor, mixinConstructorSignature } from "./mixin-instance-constructor.js"
 import { buildImportedNameMap } from "./import-map.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
-import { cloneNode, hasModifier } from "./util.js"
+import { cloneNode, hasInstanceAccessor, hasModifier } from "./util.js"
 import { generatedTextRange, preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
-import { asMixinFactory, createMixinFactory, createMixinValueCastType, exportModifiersOf, interfaceHeritageClauses } from "./mixin-factory.js"
+import { asMixinFactory, createFactoryStaticsType, createMixinFactory, createMixinValueCastType, exportModifiersOf, interfaceHeritageClauses } from "./mixin-factory.js"
 import { constructionDependencyRefs, createMixinDecorateCallback, expandSourceViewMixinClass } from "./mixin-source-view.js"
 
 // ---------------------------------------------------------------------------
@@ -277,7 +277,7 @@ export function expandMixinClass(
     const linearizationPlan      = linearizationConflict !== undefined || dependencyRefs.length === 0
         ? undefined
         : deriveLinearizationPlan(dependencyRefs.map((dependencyRef) => dependencyRef.key), context)
-    const linearizedDependencies = requiredBase === undefined && linearizationPlan !== undefined
+    const linearizedDependencies = linearizationPlan !== undefined
         ? linearizeDependencies(dependencyRefs.map((dependencyRef) => dependencyRef.key), context)
         : []
     const planSelection          = requiredBase === undefined && linearizationPlan !== undefined
@@ -332,7 +332,7 @@ export function expandMixinClass(
         factory.createNodeArray([
             ...ownMembers,
             ...(needsProtocolInitialize ? [ constructionProtocolInitializeSignature(tsInstance) ] : []),
-            ...(declaresConstructor ? [ mixinConstructorSignature(tsInstance, sourceFile, declaration, ref.className) ] : [])
+            ...(declaresConstructor ? [ mixinConstructorSignature(tsInstance, sourceFile, declaration, createFactoryStaticsType(tsInstance, declaration, context)) ] : [])
         ]),
         ownMembers
     )
@@ -360,7 +360,7 @@ export function expandMixinClass(
         tsInstance,
         factory.createInterfaceDeclaration(
             exportModifiers,
-            ref.className,
+            preserveTextRange(tsInstance, factory.createIdentifier(ref.className), declaration.name ?? declaration),
             typeParameters,
             interfaceHeritageClauses(tsInstance, declaration, context),
             interfaceMembers
@@ -368,6 +368,12 @@ export function expandMixinClass(
         interfaceDeclarationRange(declaration, interfaceMembers)
     )
 
+    const hasMultipleBases              = dependencyRefs.length > (requiredBase === undefined ? 1 : 0)
+    const hasCompositeAccessors         = hasMultipleBases && linearizedDependencies.some((dependency) => {
+        return dependency.declaration === undefined
+            ? context.crossFile?.registry.get(dependency.key)?.hasInstanceAccessor
+            : hasInstanceAccessor(tsInstance, dependency.declaration.members)
+    })
     const { expression, receiverAlias } = createMixinFactory(
         tsInstance,
         sourceFile,
@@ -377,6 +383,7 @@ export function expandMixinClass(
         context,
         options,
         declaresConstructor,
+        hasCompositeAccessors,
         // A construction mixin with its OWN `static new` (§7.19): the
         // runtime class declares that factory, so a DEPENDENCY's typed
         // `new` must not constrain it — see `createBaseParameter`.

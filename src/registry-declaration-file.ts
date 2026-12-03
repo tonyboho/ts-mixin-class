@@ -10,10 +10,9 @@ import {
     type TransformOptions
 } from "./model.js"
 import { runtimeMixinClassLocalName } from "./naming.js"
-import { propertyNameText } from "./util.js"
 import { getSourceFileFacts } from "./source-file-facts.js"
 import type { Candidate } from "./registry.js"
-import { hasModifier } from "./util.js"
+import { hasInstanceAccessor, hasModifier, propertyNameText } from "./util.js"
 import type { TypeScript } from "./util.js"
 
 // Reading PUBLISHED declarations (`.d.ts`): reconstructing mixin candidates from their
@@ -417,7 +416,8 @@ export function collectDeclarationFileMixinCandidates(
             const requiredBaseIdentifier    = runtimeMixinClassRequiredBaseIdentifier(tsInstance, declaration.type)
             const requiredBaseIsPackageBase = requiredBaseIdentifier !== undefined &&
                 isPackageBaseExpression(tsInstance, requiredBaseIdentifier, options, facts)
-            const extendsNames              = interfaceExtendsNames(tsInstance, interfaces.get(declaration.name.text))
+            const instanceInterface         = interfaces.get(declaration.name.text)
+            const extendsNames              = interfaceExtendsNames(tsInstance, instanceInterface)
             // The published value's OWN `"new"` member is generated for construction mixins
             // only (a user-owned `static new` rides the factory statics, never the value
             // literal) — the mixin's testimony that it is construction-enabled, independent
@@ -445,14 +445,15 @@ export function collectDeclarationFileMixinCandidates(
                 requiredBaseIsPackageBase,
                 constructionEnabled,
                 configProperties : meta?.properties ??
-                    interfaceConfigProperties(tsInstance, interfaces.get(declaration.name.text)),
+                    interfaceConfigProperties(tsInstance, instanceInterface),
                 configRequiresArgument : constructionEnabled
                     ? mixinValueNewRequiresArgument(tsInstance, declaration.type)
                     : undefined,
+                hasInstanceAccessor     : hasInstanceAccessor(tsInstance, instanceInterface?.members ?? []),
                 declarationHeritage     : true,
                 defaultExport,
                 configAliasAvailable    : declarationFileExportsConfigAlias(tsInstance, sourceFile, declaration.name.text),
-                generic                 : (interfaces.get(declaration.name.text)?.typeParameters?.length ?? 0) > 0,
+                generic                 : (instanceInterface?.typeParameters?.length ?? 0) > 0,
                 // Only a meta-backed inventory is provably whole; the interface fallback
                 // reads a shape that may hide computed keys and index signatures.
                 configInventoryComplete : meta?.inventoryComplete === true,

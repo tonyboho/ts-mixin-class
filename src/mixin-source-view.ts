@@ -14,6 +14,8 @@ import {
     applyLegacyClassDecoratorsLocalName,
     classStaticsLocalName,
     consumerBaseSuffix,
+    mixinApplyMemberLocalName,
+    mixinApplySuffix,
     generatedName
 } from "./naming.js"
 import { extendsClause, requiredBaseType } from "./heritage.js"
@@ -46,7 +48,8 @@ import { userClassDecorators } from "./decorators.js"
 import { cloneNode, deepCloneNode } from "./util.js"
 import { generatedTextRange, preserveSourceViewGeneratedClassLikeRange, preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
-import { createRuntimeMixinClassType } from "./mixin-factory.js"
+import { createRuntimeMixinClassType, createFactoryStaticsType } from "./mixin-factory.js"
+import { createMixinApplySignature } from "./mixin-apply-type.js"
 import { addMixinConstructorMember, mergedMixinConstructorSignatures } from "./mixin-instance-constructor.js"
 
 // The SOURCE-VIEW plane of a mixin's expansion: position-preserving, serves tsserver.
@@ -118,21 +121,24 @@ export function expandSourceViewMixinClass(
     const members                    = declaresConstructor
         ? addMixinConstructorMember(tsInstance, sourceFile, declaration, sourceMembers, declaration.name.text)
         : sourceMembers
+    const applyName                  = generatedName(declaration.name.text, mixinApplySuffix)
+    const apply                      = factory.createTypeReferenceNode(mixinApplyMemberLocalName, [ factory.createTypeReferenceNode(applyName) ])
 
     if (dependencyHeritage.length === 0 && requiredBase === undefined) {
+        const applyDeclaration      = sourceViewApplyDeclaration(tsInstance, declaration, context, applyName, false)
         const metadataExtendsClause = preserveTextRange(
             tsInstance,
             factory.createHeritageClause(tsInstance.SyntaxKind.ExtendsKeyword, [
                 preserveTextRange(
                     tsInstance,
-                    createSourceViewMixinMetadataBase(tsInstance, declaration, undefined, []),
+                    createSourceViewMixinMetadataBase(tsInstance, declaration, undefined, [], apply),
                     generatedHeritageRange
                 )
             ]),
             generatedHeritageRange
         )
 
-        return [ factory.updateClassDeclaration(
+        return [ applyDeclaration, factory.updateClassDeclaration(
             declaration,
             declaration.modifiers,
             declaration.name,
@@ -225,6 +231,13 @@ export function expandSourceViewMixinClass(
         context.nativeDiagnostics,
         context.usedFactoryImports
     )
+    const applyDeclaration    = sourceViewApplyDeclaration(
+        tsInstance,
+        declaration,
+        context,
+        applyName,
+        declaration.typeParameters === undefined && isConstructionMixin && !hasOwnStaticNew
+    )
     const constructionMembers = construction.members
     const mixinMembers        = constructionMembers.length === 0
         ? members
@@ -263,7 +276,7 @@ export function expandSourceViewMixinClass(
             isConstructionMixin
                 ? { branded: brandConstructionBase, omitInheritedStaticNew: construction.dropInheritedStaticNew }
                 : undefined,
-            [ createRuntimeMixinClassType(tsInstance, declaration) ]
+            [ createRuntimeMixinClassType(tsInstance, declaration), apply ]
         )
         const implementsClause = declaration.heritageClauses?.find((heritageClause) => {
             return heritageClause.token === tsInstance.SyntaxKind.ImplementsKeyword
@@ -277,6 +290,7 @@ export function expandSourceViewMixinClass(
         )
 
         return [
+            applyDeclaration,
             factory.updateClassDeclaration(
                 declaration,
                 declaration.modifiers,
@@ -326,6 +340,7 @@ export function expandSourceViewMixinClass(
                     declaration,
                     requiredBase,
                     dependencyRefs,
+                    apply,
                     brandConstructionBase,
                     construction.dropInheritedStaticNew,
                     isConstructionMixin && requiredBase === undefined
@@ -351,7 +366,46 @@ export function expandSourceViewMixinClass(
         mixinMembers
     )
 
-    return [ baseInterface, baseClass, updatedDeclaration, ...configAliasStatement ]
+    return [ applyDeclaration, baseInterface, baseClass, updatedDeclaration, ...configAliasStatement ]
+}
+
+// The named call signature defers the reference to the mixin instance until after its class
+// heritage is resolved. Inlining it in the base cast makes a recursive graph its own base
+// (TS2506). The property itself is declared by the library, so navigation has a real target.
+function sourceViewApplyDeclaration(
+    tsInstance: TypeScript,
+    declaration: ts.ClassDeclaration,
+    context: FileMixinContext,
+    name: string,
+    omitStaticNew: boolean
+): ts.InterfaceDeclaration {
+    const factory   = tsInstance.factory
+    const statics   = createFactoryStaticsType(tsInstance, declaration, context)
+    const signature = createMixinApplySignature(
+        tsInstance,
+        declaration,
+        declaration.typeParameters,
+        factory.createTypeReferenceNode(declaration.name!.text, declaration.typeParameters?.map((param) =>
+            factory.createTypeReferenceNode(param.name.text))),
+        omitStaticNew ? factory.createTypeReferenceNode("Omit", [
+            statics, factory.createLiteralTypeNode(factory.createStringLiteral("new"))
+        ]) : statics
+    )
+    // The signature can retain source heritage nodes. The off-screen collapse must only
+    // touch this sibling's copy, or navigation on the real class loses its type arguments.
+    const call = deepCloneNode(tsInstance, factory.createCallSignature(signature.typeParameters, signature.parameters, signature.type))
+
+    return preserveSourceViewGeneratedClassLikeRange(
+        tsInstance,
+        factory.createInterfaceDeclaration(
+            undefined,
+            name,
+            undefined,
+            undefined,
+            [ call ]
+        ),
+        declaration
+    )
 }
 
 // Source-view mixin class base: a cast that adds RuntimeMixinClass metadata
@@ -362,6 +416,7 @@ function createSourceViewMixinMetadataBase(
     declaration: ts.ClassDeclaration,
     requiredBase: ts.ExpressionWithTypeArguments | undefined,
     dependencyRefs: ResolvedMixinRef[],
+    apply: ts.TypeNode,
     isConstructionMixin = false,
     dropInheritedStaticNew = false,
     // A construction mixin WITHOUT its own `extends` (it reaches `Base` through a mixin it
@@ -404,12 +459,7 @@ function createSourceViewMixinMetadataBase(
         ...dependencyRefs
             .filter((ref) => ref.localValueName !== undefined)
             .map((ref) => {
-                // Exclude the dependency's own framework `mix` from the inherited statics.
-                // On the source-view plane the mixin value carries NO `mix` of its own
-                // (program-local manual `.mix` is banned — TS990012), so an inherited
-                // dependency `mix` (returning the DEPENDENCY's narrower instance) would be
-                // both a type lie and a hole in the ban. The dependency's *user* statics
-                // are still inherited.
+                // Each mixin supplies its own apply signature, returning its own instance.
                 return factory.createTypeReferenceNode("Omit", [
                     factory.createTypeReferenceNode(classStaticsLocalName, [
                         factory.createTypeQueryNode(dottedNameToEntityName(tsInstance, ref.localValueName as string))
@@ -417,7 +467,8 @@ function createSourceViewMixinMetadataBase(
                     omittedDependencyStatics()
                 ])
             }),
-        createRuntimeMixinClassType(tsInstance, declaration)
+        createRuntimeMixinClassType(tsInstance, declaration),
+        apply
     ])
 
     return factory.createExpressionWithTypeArguments(

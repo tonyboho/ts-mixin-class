@@ -27,7 +27,7 @@ import {
     rewriteTypeReferences
 } from "./expand-util.js"
 import { dottedNameToEntityName, expressionToEntityName } from "./entity-name.js"
-import { createMixinApplyType } from "./mixin-apply-type.js"
+import { createMixinApplySignature } from "./mixin-apply-type.js"
 import { addMixinConstructorMember } from "./mixin-instance-constructor.js"
 import {
     isSupportedMixinClassMember
@@ -57,6 +57,7 @@ export function createMixinFactory(
     context: FileMixinContext,
     options: TransformOptions,
     declaresConstructor: boolean,
+    hasCompositeAccessors: boolean,
     replaceDependencyStaticNew = false
 ): { expression: ts.FunctionExpression, receiverAlias?: ts.TypeAliasDeclaration } {
     const factory = tsInstance.factory
@@ -104,13 +105,15 @@ export function createMixinFactory(
         declaration.name ?? declaration
     )
 
-    // The explicit return annotation exists ONLY under `isolatedDeclarations` (where the
-    // inferred return is a TS9007 on the exported factory). It is not always-on: its
+    // An anonymous class over an intersection can inherit a merged accessor that TS 6 cannot
+    // serialize (the synthesized symbol has no parent). Name the public instance and statics
+    // in that case as well as under `isolatedDeclarations` (where the
+    // inferred return is a TS9007 on the exported factory). Keep other results inferred: the
     // inherited-statics tail references dependency VALUE types whose own annotations nest
     // further — `Omit<ClassStatics<…>>` chains that hit the checker's instantiation-depth
     // ceiling (TS2589) on deep dependency windows. The default inferred `typeof __X$class`
     // is a flat class type with none of that nesting.
-    const returnAnnotation = options.isolatedDeclarations
+    const returnAnnotation = options.isolatedDeclarations || hasCompositeAccessors
         ? createFactoryReturnType(tsInstance, declaration, typeParameters, context)
         : undefined
 
@@ -178,21 +181,27 @@ function createFactoryReturnType(
         : factory.createParenthesizedType(factory.createConstructorTypeNode(
             undefined,
             undefined,
-            ownConstructor.parameters.map((parameter) => cloneFactorySignatureParameter(tsInstance, parameter)),
+            factorySignatureParameters(tsInstance, ownConstructor.parameters),
             instanceType
         ))
-    const staticsLiteral = createFactoryStaticsLiteral(tsInstance, declaration)
-    // Inherited statics the class's OWN statics shadow are omitted — class semantics: an own
-    // `static new` REPLACES the base's inherited one; a plain intersection would instead keep
-    // the base's permissive signature as a live overload.
-    const inheritedTail = baseStaticsTypes(tsInstance, declaration, context, ownStaticMemberNames(tsInstance, declaration))
-    const parts         = [
-        head,
-        ...(staticsLiteral.members.length === 0 ? [] : [ staticsLiteral ]),
-        ...inheritedTail
-    ]
+    return intersectionOrSingle(tsInstance, [ head, ...factoryStaticTypes(tsInstance, declaration, context) ])
+}
 
-    return parts.length === 1 ? head : factory.createIntersectionTypeNode(parts)
+// The constructor property references the declared statics independently of the mixin value:
+// inferring that value can itself require checking an atom whose graph is this mixin.
+export function createFactoryStaticsType(tsInstance: TypeScript, declaration: ts.ClassDeclaration, context: FileMixinContext): ts.TypeNode {
+    const parts = factoryStaticTypes(tsInstance, declaration, context)
+
+    return parts.length === 0 ? tsInstance.factory.createKeywordTypeNode(tsInstance.SyntaxKind.ObjectKeyword) : intersectionOrSingle(tsInstance, parts)
+}
+
+function factoryStaticTypes(tsInstance: TypeScript, declaration: ts.ClassDeclaration, context: FileMixinContext): ts.TypeNode[] {
+    const own = createFactoryStaticsLiteral(tsInstance, declaration)
+
+    return [
+        ...(own.members.length === 0 ? [] : [ own ]),
+        ...baseStaticsTypes(tsInstance, declaration, context, ownStaticMemberNames(tsInstance, declaration))
+    ]
 }
 
 // The names of the class's own statics — the keys its static side SHADOWS in whatever it
@@ -210,26 +219,32 @@ function ownStaticMemberNames(tsInstance: TypeScript, declaration: ts.ClassDecla
     })
 }
 
-// A signature-position clone of a declaration parameter: modifiers (parameter properties)
-// dropped, an INITIALIZER surfaces as `?` (optional in the signature), types cloned.
-function cloneFactorySignatureParameter(
+// A default before a required parameter accepts undefined but still occupies an argument.
+function factorySignatureParameters(
     tsInstance: TypeScript,
-    source: ts.ParameterDeclaration
-): ts.ParameterDeclaration {
-    const factory = tsInstance.factory
-
-    return factory.createParameterDeclaration(
-        undefined,
-        source.dotDotDotToken === undefined ? undefined : deepCloneNode(tsInstance, source.dotDotDotToken),
-        deepCloneNode(tsInstance, source.name),
-        source.questionToken !== undefined || source.initializer !== undefined
-            ? factory.createToken(tsInstance.SyntaxKind.QuestionToken)
-            : undefined,
-        source.type === undefined
-            ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-            : deepCloneNode(tsInstance, source.type),
-        undefined
+    parameters: readonly ts.ParameterDeclaration[]
+): ts.ParameterDeclaration[] {
+    const factory       = tsInstance.factory
+    const requiredCount = parameters.reduce(
+        (count, param, i) =>
+            param.initializer || param.questionToken || param.dotDotDotToken ? count : i + 1,
+        0
     )
+
+    return parameters.map((param, i) => {
+        const type      = param.type === undefined
+            ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
+            : deepCloneNode(tsInstance, param.type)
+        const defaulted = param.initializer !== undefined
+
+        return factory.createParameterDeclaration(
+            undefined,
+            param.dotDotDotToken === undefined ? undefined : deepCloneNode(tsInstance, param.dotDotDotToken),
+            deepCloneNode(tsInstance, param.name),
+            param.questionToken || (defaulted && i >= requiredCount) ? factory.createToken(tsInstance.SyntaxKind.QuestionToken) : undefined,
+            defaulted && i < requiredCount ? factory.createUnionTypeNode([ type, factory.createKeywordTypeNode(tsInstance.SyntaxKind.UndefinedKeyword) ]) : type
+        )
+    })
 }
 
 // The mixin's OWN static surface as a type literal, member for member. A static named `new`
@@ -251,20 +266,7 @@ function createFactoryStaticsLiteral(
         return deepCloneNode(tsInstance, name)
     }
 
-    const parameter = (source: ts.ParameterDeclaration): ts.ParameterDeclaration => {
-        return factory.createParameterDeclaration(
-            undefined,
-            source.dotDotDotToken === undefined ? undefined : deepCloneNode(tsInstance, source.dotDotDotToken),
-            deepCloneNode(tsInstance, source.name),
-            source.questionToken === undefined ? undefined : deepCloneNode(tsInstance, source.questionToken),
-            source.type === undefined
-                ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-                : deepCloneNode(tsInstance, source.type),
-            undefined
-        )
-    }
-
-    return factory.createTypeLiteralNode(declaration.members.flatMap((member): ts.TypeElement[] => {
+    return factory.createTypeLiteralNode(declaration.members.flatMap((member, index): ts.TypeElement[] => {
         if (!hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword) ||
             member.name === undefined ||
             tsInstance.isPrivateIdentifier(member.name)
@@ -287,12 +289,20 @@ function createFactoryStaticsLiteral(
         }
 
         if (tsInstance.isMethodDeclaration(member)) {
+            // Only the preceding overload signatures are callable. TypeScript independently
+            // checks adjacency, names and implementation compatibility in the class body.
+            const previous = declaration.members[index - 1]
+            if (member.body && previous && tsInstance.isMethodDeclaration(previous) && !previous.body &&
+                hasModifier(tsInstance, previous, tsInstance.SyntaxKind.StaticKeyword)) {
+                return []
+            }
+
             return [ factory.createMethodSignature(
                 undefined,
                 memberName(member.name),
                 member.questionToken === undefined ? undefined : deepCloneNode(tsInstance, member.questionToken),
                 member.typeParameters?.map((typeParameter) => deepCloneNode(tsInstance, typeParameter)),
-                member.parameters.map(parameter),
+                factorySignatureParameters(tsInstance, member.parameters),
                 member.type === undefined
                     ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
                     : deepCloneNode(tsInstance, member.type)
@@ -315,7 +325,7 @@ function createFactoryStaticsLiteral(
             return [ factory.createSetAccessorDeclaration(
                 undefined,
                 memberName(member.name),
-                member.parameters.map(parameter),
+                factorySignatureParameters(tsInstance, member.parameters),
                 undefined
             ) ]
         }
@@ -556,7 +566,12 @@ export function createMixinValueCastType(
                     factoryStatics,
                     factory.createLiteralTypeNode(factory.createStringLiteral("new"))
                 ]),
-            createMixinApplyType(tsInstance, declaration, typeParameters, instanceType, factoryReturnType),
+            factory.createTypeLiteralNode([ factory.createPropertySignature(
+                [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
+                "mix",
+                undefined,
+                createMixinApplySignature(tsInstance, declaration, typeParameters, instanceType, factoryReturnType)
+            ) ]),
             ...metadataTypes,
             factory.createTypeLiteralNode([ factory.createPropertySignature(
                 [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],

@@ -14,27 +14,30 @@ export type LineOffset = {
 }
 
 export type SymbolSite = {
-    fileName         : string,
-    name             : string,
+    fileName          : string,
+    name              : string,
     // Position to aim the request at (the first character of the identifier).
-    query            : LineOffset,
+    query             : LineOffset,
     // The exact identifier span, for "highlight is exactly on the symbol" checks.
-    start            : LineOffset,
-    end              : LineOffset,
+    start             : LineOffset,
+    end               : LineOffset,
     // True when the identifier sits inside a class heritage clause (the base name
     // or a type argument of an `extends`/`implements` clause). Most of these resolve
     // since the navigable-base fast path; the residual gap is `implements` mixin
     // references — see `inClassExtends`.
-    inHeritageClause : boolean,
+    inHeritageClause  : boolean,
     // True when the identifier sits in the EXTENDS clause of ANY class — consumers,
     // plain classes and `@mixin` classes alike (the navigable-base fast path covers
     // a well-typed mixin's own required-base heritage too). These positions must
     // resolve — an empty references result there is a regression.
-    inClassExtends   : boolean,
+    inClassExtends    : boolean,
     // True when the identifier is the member name of a property access (`obj.member`).
     // An access to a non-existent member has no symbol, so it legitimately returns
     // empty references (e.g. a deliberate negative-test `obj.noSuchStatic`).
-    isMemberName     : boolean
+    isMemberName      : boolean,
+    // The parser represents the receiver keyword in `typeof this` as an Identifier.
+    isTypeQueryThis   : boolean,
+    staticThisStarts? : ReadonlySet<number>
 }
 
 export function collectIdentifierSites(file: CorpusFile): SymbolSite[] {
@@ -54,7 +57,11 @@ export function collectIdentifierSites(file: CorpusFile): SymbolSite[] {
                 end,
                 inHeritageClause : ts.findAncestor(node, (ancestor) => ts.isHeritageClause(ancestor)) !== undefined,
                 inClassExtends   : isInClassExtendsClause(node),
-                isMemberName     : ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
+                isMemberName     : ts.isPropertyAccessExpression(node.parent) && node.parent.name === node,
+                isTypeQueryThis  : node.text === "this" && ts.isTypeQueryNode(node.parent) && node.parent.exprName === node,
+                staticThisStarts : ts.isClassLike(node.parent) && node.parent.name === node
+                    ? classStaticThisStarts(node.parent, sourceFile)
+                    : undefined
             })
         }
 
@@ -64,6 +71,30 @@ export function collectIdentifierSites(file: CorpusFile): SymbolSite[] {
     visit(sourceFile)
 
     return sites
+}
+
+// Native Find All References on a class declaration includes the literal `this` tokens in
+// its static method/accessor bodies. TypeScript stops that search at nested functions and
+// classes (addClassStaticThisReferences). Index exact source positions for that class only.
+function classStaticThisStarts(declaration: ts.ClassLikeDeclaration, file: ts.SourceFile): Set<number> {
+    const starts = new Set<number>()
+    const visit  = (node: ts.Node): void => {
+        if (node.kind === ts.SyntaxKind.ThisKeyword) {
+            starts.add(node.getStart(file))
+        } else if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) {
+            ts.forEachChild(node, visit)
+        }
+    }
+
+    for (const member of declaration.members) {
+        if ((ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) &&
+            member.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) && member.body
+        ) {
+            ts.forEachChild(member.body, visit)
+        }
+    }
+
+    return starts
 }
 
 function isInClassExtendsClause(node: ts.Node): boolean {

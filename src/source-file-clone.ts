@@ -234,6 +234,9 @@ function isNavigableGeneratedNodeKind(tsInstance: TypeScript, node: ts.Node): bo
         // consumer) escaping into the unbound clone; a `rename`/`definition` on a user
         // `initialize` walks `getParseTreeNode` there and crashes the checker otherwise.
         tsInstance.isMethodSignature(node) ||
+        // A merged ["constructor"] property on the generated $base interface also has
+        // an escaping original. Find-references formats its type in the declaring scope.
+        tsInstance.isPropertySignature(node) ||
         tsInstance.isConstructorDeclaration(node)
 }
 

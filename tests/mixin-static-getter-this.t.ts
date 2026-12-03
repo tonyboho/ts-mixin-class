@@ -1,37 +1,10 @@
+import { readFile } from "node:fs/promises"
 import path from "node:path"
 
 import { it } from "@bryntum/siesta/nodejs.js"
 import type { Test } from "@bryntum/siesta/nodejs.js"
 
 import { assertSuccessfulCommand, createTypeScriptFixture, packageRoot, runCommand, trimIndent } from "./util.js"
-
-const model = trimIndent(`
-    import { mixin } from "ts-mixin-class"
-    import { Base } from "ts-mixin-class/base"
-
-    @mixin()
-    export class Meta extends Base {
-        public owner : typeof Row = undefined!
-    }
-
-    @mixin()
-    export class Row extends Base {
-        value : number = 0
-        static label : string | undefined = undefined
-
-        static get meta() : Meta {
-            return Meta.new({ owner: this })
-        }
-
-        static get nested() : Meta {
-            const Row = { label: "inner", read() { return this.label } }
-            const label: string = this.label ? this.label : Row.read()
-            void label
-            const owner = (): typeof this => this
-            return Meta.new({ owner: owner() })
-        }
-    }
-`)
 
 const consumerSource = trimIndent(`
     import { Meta, Row } from "./dist/model.js"
@@ -53,6 +26,7 @@ const runtimeChecks = trimIndent(`
 `)
 
 it("a static mixin getter receives the public constructor of the calling class", async (t: Test) => {
+    const model   = await readFile(path.join(packageRoot, "tests", "fixture-suite", "src", "mixin-static-getter-receiver.ts"), "utf8")
     const fixture = await createTypeScriptFixture({
         experimentalDecorators : true,
         compilerOptions        : { declaration: true, module: "NodeNext", moduleResolution: "NodeNext" },

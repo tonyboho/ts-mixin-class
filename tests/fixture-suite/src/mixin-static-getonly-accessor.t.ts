@@ -2,6 +2,7 @@ import { mixin } from "ts-mixin-class"
 
 import { it } from "@bryntum/siesta/nodejs.js"
 import type { Test } from "@bryntum/siesta/nodejs.js"
+import { Row } from "./mixin-static-getter-receiver.js"
 
 // §1.11 boundary: a mixin's STATIC GET-ONLY accessor (no setter), not the static get/set
 // pair already covered. The getter must surface as a real (read-only) static accessor on
@@ -38,4 +39,12 @@ it("mixin static get-only accessor", async (t: Test) => {
 
     // And on the mixin itself.
     t.equal(Versioned.version, "3.1", "the get-only static accessor is reachable on the mixin too")
+})
+
+class Child extends Row {}
+
+it("an inherited static getter stores the calling constructor", (t: Test) => {
+    t.is(Row.meta.owner, Row)
+    t.is(Child.meta.owner, Child)
+    t.is(Child.nested.owner, Child)
 })

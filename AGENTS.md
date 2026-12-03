@@ -383,8 +383,9 @@ Violating any of these produces confusing tsserver errors or crashes.
    `setParentRecursive`) clears the flag in **two deliberately separate cases**: (a) a generated
    *navigable* node (ClassDeclaration / ClassExpression / InterfaceDeclaration / Identifier /
    TypeParameterDeclaration / TypeReferenceNode / ExpressionWithTypeArguments /
-   ConstructorDeclaration) whose `.original` **escapes** the returned tree; and (b) a generated
-   *member* (Method / Property / get/set accessor — the construction `static new` and generated
+   ConstructorDeclaration / MethodSignature / PropertySignature) whose `.original` **escapes**
+   the returned tree; and (b) a generated *member* (Method / Property / get/set accessor —
+   the construction `static new` and generated
    property/accessor) with **no** resolvable parse-tree node at all. The split is load-bearing:
    navigable kinds are cleared **only** when the original escapes, **never** in the no-original
    case, because a no-original synthetic among them is the rewritten heritage (`extends __X$base`

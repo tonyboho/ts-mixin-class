@@ -20,7 +20,7 @@ import type { LineOffset, SymbolSite } from "./stress/symbols.js"
 //      consumer's super-type heritage, the path that crashed reading a generated
 //      heritage node's type `.flags`), and
 //   2. every returned reference that lands in a corpus file highlights *exactly*
-//      an identifier whose text is the symbol's name (the source-view transform is
+//      the symbol's name, or a class declaration's static `this` keyword (the source-view transform is
 //      position-preserving, so a reference must never come back with a widened or
 //      shifted span — across the whole corpus that is tens of thousands of spans),
 //      and
@@ -44,7 +44,7 @@ type SiteWithFile = SymbolSite & { file: string }
 type ReferenceEntry = { file: string, start: LineOffset, end: LineOffset }
 type ReferencesBody = { refs?: ReferenceEntry[] }
 
-it("tsserver find-all-references succeeds on every fixture symbol with every span exactly on a name", async (t: Test) => {
+it("tsserver find-all-references succeeds on every fixture symbol with exact source spans", async (t: Test) => {
     const seed   = resolveSeed()
     const random = new SeededRandom(seed)
     const corpus = loadCorpus()
@@ -120,12 +120,13 @@ it("tsserver find-all-references succeeds on every fixture symbol with every spa
             // The navigable-base fast path resolves EVERY class's extends-base names —
             // plain, generic, construction and qualified consumers, and a well-typed
             // `@mixin` class's own required-base heritage alike — so an empty result
-            // there is a REGRESSION. Still legitimately empty: `implements` mixin
+            // there is a REGRESSION. Native TS has no references for the keyword in `typeof this`.
+            // Other legitimately empty results: `implements` mixin
             // references, property-access member names without a symbol — and any
             // heritage site in `type-errors.ts`, whose classes carry DELIBERATE
             // diagnostics and therefore keep the `$base` rewrite by design.
             if (refs.length === 0) {
-                if (site.isMemberName ||
+                if (site.isTypeQueryThis || site.isMemberName ||
                     (site.inHeritageClause && (!site.inClassExtends || site.file.endsWith("type-errors.ts")))
                 ) {
                     emptyResults++
@@ -134,7 +135,7 @@ it("tsserver find-all-references succeeds on every fixture symbol with every spa
                         "Find-all-references returned no locations for a symbol that should reference itself.",
                         `seed=${seed}  (reproduce: MIXIN_STRESS_SEED=${seed} pnpm test)`,
                         describe(site),
-                        "Only `implements` heritage identifiers and property-access member names may be empty."
+                        "Expected an identifier with references at the query site."
                     ].join("\n")
 
                     return
@@ -159,11 +160,13 @@ it("tsserver find-all-references succeeds on every fixture symbol with every spa
                     continue
                 }
 
-                const highlighted = text.slice(positionToIndex(text, ref.start), positionToIndex(text, ref.end))
+                const start       = positionToIndex(text, ref.start)
+                const highlighted = text.slice(start, positionToIndex(text, ref.end))
+                const staticThis  = highlighted === "this" && ref.file === site.file && site.staticThisStarts?.has(start)
 
-                if (highlighted !== site.name) {
+                if (highlighted !== site.name && !staticThis) {
                     failure = [
-                        "A reference span did not land exactly on an identifier with the symbol's name.",
+                        "A reference span did not match the symbol name or an exact static receiver of the queried class.",
                         `seed=${seed}  (reproduce: MIXIN_STRESS_SEED=${seed} pnpm test)`,
                         describe(site),
                         `reference span: ${ref.start.line}:${ref.start.offset}-${ref.end.line}:${ref.end.offset} ` +
@@ -192,7 +195,7 @@ it("tsserver find-all-references succeeds on every fixture symbol with every spa
 
         t.pass(
             `Ran ${iterations} references requests (${withSelf} included the query site, ` +
-                `${emptyResults} tolerated-empty heritage/member-name, ${spanChecks} reference spans checked) ` +
+                `${emptyResults} expected empty results, ${spanChecks} reference spans checked) ` +
                 `over ${sites.length} symbols in ${corpus.length} files, seed=${seed}, every span exact, ` +
                 `every non-empty result self-inclusive, and no unexpected empty result.`
         )

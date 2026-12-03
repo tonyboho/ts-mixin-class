@@ -45,6 +45,13 @@ class SuperAdminModel extends AdminModel {
     public scope!: string = ""
 }
 
+type RootArgument = ConstructorParameters<typeof RootModel>[0]
+type AdminArgument = ConstructorParameters<typeof AdminModel>[0]
+type Assert<T extends true> = T
+
+export type AdminAcceptsRootArgument = Assert<[RootArgument] extends [AdminArgument] ? true : false>
+export type RootAcceptsAdminArgument = Assert<[AdminArgument] extends [RootArgument] ? true : false>
+
 // @ts-expect-error direct `new` stays disabled on a transitive construction subclass.
 const badAdmin = new AdminModel()
 // @ts-expect-error direct `new` stays disabled at a deeper transitive level.

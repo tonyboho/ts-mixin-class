@@ -37,7 +37,7 @@ import {
     localMixinRefs
 } from "./mixin-refs.js"
 import { reduceTransitiveMixinHeritageTypes } from "./transitive-heritage-workaround.js"
-import { cloneNode, deepCloneNode, hasModifier, stripVarianceAnnotations } from "./util.js"
+import { bindsOwnThis, cloneNode, deepCloneNode, hasModifier, propertyNameText, stripVarianceAnnotations } from "./util.js"
 import { preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
 
@@ -79,13 +79,10 @@ export function createMixinFactory(
     const receiverType     = factory.createUniqueName("__MixinStaticReceiver")
     const members          = tsInstance.visitNodes(
         runtimeMembers,
-        (member) =>
-            tsInstance.isGetAccessorDeclaration(member) && member.body && hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword)
-                ? typeStaticGetterReceiver(tsInstance, member, member.body, receiverType)
-                : member,
+        (member) => typeStaticReceiver(tsInstance, member as ts.ClassElement, receiverType),
         tsInstance.isClassElement
     )
-    // Bind the public name outside the factory parameter and all getter-local scopes.
+    // Bind the public name outside the factory parameter and all member-local scopes.
     const receiverAlias = members !== runtimeMembers
         ? factory.createTypeAliasDeclaration(undefined, receiverType, undefined, factory.createTypeQueryNode(factory.createIdentifier(className)))
         : undefined
@@ -222,7 +219,8 @@ function ownStaticMemberNames(tsInstance: TypeScript, declaration: ts.ClassDecla
 // A default before a required parameter accepts undefined but still occupies an argument.
 function factorySignatureParameters(
     tsInstance: TypeScript,
-    parameters: readonly ts.ParameterDeclaration[]
+    parameters: readonly ts.ParameterDeclaration[],
+    cloneType: (type: ts.TypeNode) => ts.TypeNode = (type) => deepCloneNode(tsInstance, type)
 ): ts.ParameterDeclaration[] {
     const factory       = tsInstance.factory
     const requiredCount = parameters.reduce(
@@ -234,7 +232,7 @@ function factorySignatureParameters(
     return parameters.map((param, i) => {
         const type      = param.type === undefined
             ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-            : deepCloneNode(tsInstance, param.type)
+            : cloneType(param.type)
         const defaulted = param.initializer !== undefined
 
         return factory.createParameterDeclaration(
@@ -245,6 +243,85 @@ function factorySignatureParameters(
             defaulted && i < requiredCount ? factory.createUnionTypeNode([ type, factory.createKeywordTypeNode(tsInstance.SyntaxKind.UndefinedKeyword) ]) : type
         )
     })
+}
+
+// Clones a static member's annotation for a TYPE context. Inside the class body a static
+// annotation may name the class through `typeof this` (`static copy: typeof this.label`),
+// which has no meaning in the type literal the statics are copied into (TS2683 — and in
+// source view the error lands on an off-screen generated node). An own static with its own
+// annotation resolves to that annotation (a deeper name to an indexed access into it); the
+// class itself and inherited statics cannot be named here without the cycle that the
+// declared-statics surface exists to avoid, so they degrade to `any`.
+function staticAnnotationCloner(
+    tsInstance: TypeScript,
+    declaration: ts.ClassDeclaration
+): (type: ts.TypeNode) => ts.TypeNode {
+    const factory   = tsInstance.factory
+    const annotated = new Map<string, ts.TypeNode>()
+    const resolving = new Set<string>()
+
+    for (const member of declaration.members) {
+        const name = member.name === undefined ? undefined : propertyNameText(tsInstance, member.name)
+
+        if (name !== undefined && hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword) &&
+            (tsInstance.isPropertyDeclaration(member) || tsInstance.isGetAccessorDeclaration(member)) &&
+            member.type !== undefined && !annotated.has(name)
+        ) {
+            annotated.set(name, member.type)
+        }
+    }
+
+    const thisPath = (name: ts.EntityName): string[] | undefined => {
+        if (tsInstance.isIdentifier(name)) {
+            return name.text === "this" ? [] : undefined
+        }
+
+        const left = thisPath(name.left)
+
+        return left === undefined ? undefined : [ ...left, name.right.text ]
+    }
+    const resolve = (path: string[]): ts.TypeNode => {
+        const [ head, ...rest ] = path
+        const type              = head === undefined ? undefined : annotated.get(head)
+
+        if (head === undefined || type === undefined || resolving.has(head)) {
+            return factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
+        }
+
+        resolving.add(head)
+
+        const resolved = clone(type)
+
+        resolving.delete(head)
+
+        return rest.reduce<ts.TypeNode>(
+            (objectType, key) => factory.createIndexedAccessTypeNode(
+                objectType,
+                factory.createLiteralTypeNode(factory.createStringLiteral(key))
+            ),
+            resolved
+        )
+    }
+    const clone = (type: ts.TypeNode): ts.TypeNode => {
+        const result = tsInstance.transform(deepCloneNode(tsInstance, type), [ (context) => {
+            const visit: ts.Visitor = (node) => {
+                const path = tsInstance.isTypeQueryNode(node) && node.typeArguments === undefined
+                    ? thisPath(node.exprName)
+                    : undefined
+
+                return path === undefined ? tsInstance.visitEachChild(node, visit, context) : resolve(path)
+            }
+
+            return (root) => visit(root) as ts.TypeNode
+        } ])
+        const cloned = result.transformed[0]
+
+        result.dispose()
+
+        return cloned
+    }
+
+    return clone
 }
 
 // The mixin's OWN static surface as a type literal, member for member. A static named `new`
@@ -265,6 +342,10 @@ function createFactoryStaticsLiteral(
 
         return deepCloneNode(tsInstance, name)
     }
+    const staticType = staticAnnotationCloner(tsInstance, declaration)
+    const memberType = (type: ts.TypeNode | undefined): ts.TypeNode => type === undefined
+        ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
+        : staticType(type)
 
     return factory.createTypeLiteralNode(declaration.members.flatMap((member, index): ts.TypeElement[] => {
         if (!hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword) ||
@@ -282,9 +363,7 @@ function createFactoryStaticsLiteral(
                 readonly ? [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ] : undefined,
                 memberName(member.name),
                 member.questionToken === undefined ? undefined : deepCloneNode(tsInstance, member.questionToken),
-                member.type === undefined
-                    ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-                    : deepCloneNode(tsInstance, member.type)
+                memberType(member.type)
             ) ]
         }
 
@@ -302,10 +381,8 @@ function createFactoryStaticsLiteral(
                 memberName(member.name),
                 member.questionToken === undefined ? undefined : deepCloneNode(tsInstance, member.questionToken),
                 member.typeParameters?.map((typeParameter) => deepCloneNode(tsInstance, typeParameter)),
-                factorySignatureParameters(tsInstance, member.parameters),
-                member.type === undefined
-                    ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-                    : deepCloneNode(tsInstance, member.type)
+                factorySignatureParameters(tsInstance, member.parameters, staticType),
+                memberType(member.type)
             ) ]
         }
 
@@ -314,9 +391,7 @@ function createFactoryStaticsLiteral(
                 undefined,
                 memberName(member.name),
                 [],
-                member.type === undefined
-                    ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-                    : deepCloneNode(tsInstance, member.type),
+                memberType(member.type),
                 undefined
             ) ]
         }
@@ -325,7 +400,7 @@ function createFactoryStaticsLiteral(
             return [ factory.createSetAccessorDeclaration(
                 undefined,
                 memberName(member.name),
-                factorySignatureParameters(tsInstance, member.parameters),
+                factorySignatureParameters(tsInstance, member.parameters, staticType),
                 undefined
             ) ]
         }
@@ -365,48 +440,118 @@ function mixinFactoryHeritageClauses(
     ]
 }
 
-// The factory's inner class inherits the base factory signature. A getter can run on
-// the public mixin or a subclass, so give its actual receiver the public static type.
-// One binding preserves control-flow narrowing across repeated reads of its properties.
-function typeStaticGetterReceiver(
+// The factory's inner class inherits the base parameter's statics, so its own static type is
+// not the public mixin type callers see (that one carries the generated `.new`, the
+// construction brand and `mix`). In source view the mixin stays a real class and `this` in a
+// static context IS the public type, so emit must give the receiver the same type — otherwise
+// passing `this` where `typeof Mixin` is expected passes `tsc --noEmit` and fails `tsc`.
+// Every static context can run on the public mixin or a subclass: methods, accessors and
+// static blocks bind ONE receiver at the top of their body (a single binding keeps control-flow
+// narrowing across repeated reads of its properties); field initializers and parameter
+// defaults have no body to bind in, so each `this` there is cast in place.
+function typeStaticReceiver(
     tsInstance: TypeScript,
-    getter: ts.GetAccessorDeclaration,
-    body: ts.Block,
+    member: ts.ClassElement,
     receiverType: ts.Identifier
-): ts.GetAccessorDeclaration {
+): ts.ClassElement {
+    const factory = tsInstance.factory
+
+    if (tsInstance.isClassStaticBlockDeclaration(member)) {
+        const body = bindStaticReceiver(tsInstance, member.body, receiverType)
+
+        return body === member.body ? member : factory.updateClassStaticBlockDeclaration(member, body)
+    }
+
+    if (!hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword)) {
+        return member
+    }
+
+    if (tsInstance.isPropertyDeclaration(member)) {
+        const initializer = member.initializer === undefined
+            ? undefined
+            : castStaticReceiver(tsInstance, member.initializer, receiverType)
+
+        return initializer === member.initializer
+            ? member
+            : factory.updatePropertyDeclaration(
+                member,
+                member.modifiers,
+                member.name,
+                member.questionToken ?? member.exclamationToken,
+                member.type,
+                initializer
+            )
+    }
+
+    if (!tsInstance.isMethodDeclaration(member) && !tsInstance.isAccessor(member)) {
+        return member
+    }
+
+    const parameters = tsInstance.visitNodes(
+        member.parameters,
+        (node) => {
+            const parameter   = node as ts.ParameterDeclaration
+            const initializer = parameter.initializer === undefined
+                ? undefined
+                : castStaticReceiver(tsInstance, parameter.initializer, receiverType)
+
+            return initializer === parameter.initializer
+                ? parameter
+                : factory.updateParameterDeclaration(
+                    parameter,
+                    parameter.modifiers,
+                    parameter.dotDotDotToken,
+                    parameter.name,
+                    parameter.questionToken,
+                    parameter.type,
+                    initializer
+                )
+        },
+        tsInstance.isParameter
+    )
+    const body = member.body === undefined ? undefined : bindStaticReceiver(tsInstance, member.body, receiverType)
+
+    if (parameters === member.parameters && body === member.body) {
+        return member
+    }
+
+    if (tsInstance.isMethodDeclaration(member)) {
+        return factory.updateMethodDeclaration(
+            member,
+            member.modifiers,
+            member.asteriskToken,
+            member.name,
+            member.questionToken,
+            member.typeParameters,
+            parameters,
+            member.type,
+            body
+        )
+    }
+
+    return tsInstance.isGetAccessorDeclaration(member)
+        ? factory.updateGetAccessorDeclaration(member, member.modifiers, member.name, parameters, member.type, body)
+        : factory.updateSetAccessorDeclaration(member, member.modifiers, member.name, parameters, body)
+}
+
+// `const __receiver = this as Receiver`, inserted after the directive prologue, with every
+// `this` of the body's own scope read through it.
+function bindStaticReceiver(tsInstance: TypeScript, body: ts.Block, receiverType: ts.Identifier): ts.Block {
     const factory   = tsInstance.factory
     const receiver  = factory.createUniqueName("__receiver")
     const reference = (node: ts.Node) => preserveTextRange(tsInstance, cloneNode(tsInstance, receiver), node)
     // In a type query TypeScript parses `this` as an identifier, including in `typeof this.key`.
     const typeQueryName = (name: ts.EntityName): ts.EntityName => tsInstance.isQualifiedName(name)
         ? factory.updateQualifiedName(name, typeQueryName(name.left), name.right)
-        : name.text === "this" ? reference(name) : name
+        : reference(name)
 
-    const result = tsInstance.transform(body, [ (context) => {
-        const visit = (node: ts.Node): ts.Node => {
-            if (node.kind === tsInstance.SyntaxKind.ThisKeyword) {
-                return reference(node)
-            }
-            if (tsInstance.isClassLike(node)) {
-                // Heritage expressions are evaluated by the enclosing getter.
-                return tsInstance.visitEachChild(node, (child) => tsInstance.isHeritageClause(child) ? visit(child) : child, context)
-            }
-            if (tsInstance.isFunctionLike(node) && !tsInstance.isArrowFunction(node)) {
-                // A computed method name runs outside the method's own 'this' scope.
-                return tsInstance.visitEachChild(node, (child) => tsInstance.isComputedPropertyName(child) ? visit(child) : child, context)
-            }
-            if (tsInstance.isTypeQueryNode(node)) {
-                return factory.updateTypeQueryNode(node, typeQueryName(node.exprName), tsInstance.visitNodes(node.typeArguments, visit, tsInstance.isTypeNode))
-            }
+    const rewritten = replaceStaticThis(tsInstance, body, reference, (query, visit) => {
+        return factory.updateTypeQueryNode(query, typeQueryName(query.exprName), tsInstance.visitNodes(query.typeArguments, visit, tsInstance.isTypeNode))
+    })
 
-            return tsInstance.visitEachChild(node, visit, context)
-        }
-        return (block) => tsInstance.visitEachChild(block, visit, context)
-    } ])
-    const rewritten = result.transformed[0]
-    result.dispose()
-
-    if (rewritten === body) return getter
+    if (rewritten === body) {
+        return body
+    }
 
     const binding        = factory.createVariableStatement(undefined, factory.createVariableDeclarationList(
         [
@@ -422,16 +567,87 @@ function typeStaticGetterReceiver(
     const statements     = [ ...rewritten.statements ]
     const firstStatement = statements.findIndex((statement) =>
         !tsInstance.isExpressionStatement(statement) || !tsInstance.isStringLiteral(statement.expression))
-    statements.splice(firstStatement, 0, binding)
 
-    return factory.updateGetAccessorDeclaration(
-        getter,
-        getter.modifiers,
-        getter.name,
-        getter.parameters,
-        getter.type,
-        factory.updateBlock(rewritten, statements)
+    statements.splice(firstStatement === -1 ? statements.length : firstStatement, 0, binding)
+
+    return factory.updateBlock(rewritten, statements)
+}
+
+// `(this as Receiver)` for every `this` of the enclosing static scope; `typeof this.a.b`
+// becomes `Receiver["a"]["b"]` (an instantiation expression keeps its query unchanged).
+function castStaticReceiver<Node extends ts.Node>(tsInstance: TypeScript, node: Node, receiverType: ts.Identifier): Node {
+    const factory        = tsInstance.factory
+    const receiverTypeOf = (name: ts.EntityName): ts.TypeNode => tsInstance.isQualifiedName(name)
+        ? factory.createIndexedAccessTypeNode(
+            receiverTypeOf(name.left),
+            factory.createLiteralTypeNode(factory.createStringLiteral(name.right.text))
+        )
+        : factory.createTypeReferenceNode(receiverType)
+
+    return replaceStaticThis(
+        tsInstance,
+        node,
+        (keyword) => factory.createParenthesizedExpression(factory.createAsExpression(
+            preserveTextRange(tsInstance, factory.createThis(), keyword),
+            factory.createTypeReferenceNode(receiverType)
+        )),
+        (query, visit) => query.typeArguments === undefined
+            ? receiverTypeOf(query.exprName)
+            : factory.updateTypeQueryNode(query, query.exprName, tsInstance.visitNodes(query.typeArguments, visit, tsInstance.isTypeNode))
     )
+}
+
+// Rewrites the `this` that belongs to the scope `node` is evaluated in. A non-arrow function
+// (or a nested class body) has its own `this`; only the parts of it evaluated in the
+// enclosing scope — computed names and heritage expressions — are visited.
+function replaceStaticThis<Node extends ts.Node>(
+    tsInstance: TypeScript,
+    node: Node,
+    expression: (keyword: ts.Node) => ts.Expression,
+    typeQuery: (query: ts.TypeQueryNode, visit: ts.Visitor) => ts.TypeNode
+): Node {
+    const thisRooted = (name: ts.EntityName): boolean => tsInstance.isQualifiedName(name)
+        ? thisRooted(name.left)
+        : name.text === "this"
+
+    const result = tsInstance.transform(node, [ (context) => {
+        const visitComputedNames: ts.Visitor = (child) => {
+            return tsInstance.isComputedPropertyName(child) ? visit(child) : child
+        }
+        const visit: ts.Visitor              = (current) => {
+            if (current.kind === tsInstance.SyntaxKind.ThisKeyword) {
+                return expression(current)
+            }
+            if (tsInstance.isTypeQueryNode(current) && thisRooted(current.exprName)) {
+                return typeQuery(current, visit)
+            }
+            if (tsInstance.isClassLike(current)) {
+                return tsInstance.visitEachChild(
+                    current,
+                    (child) => {
+                        return tsInstance.isHeritageClause(child)
+                            ? visit(child)
+                            : tsInstance.isClassElement(child)
+                                ? tsInstance.visitEachChild(child, visitComputedNames, context)
+                                : child
+                    },
+                    context
+                )
+            }
+            if (bindsOwnThis(tsInstance, current)) {
+                return tsInstance.visitEachChild(current, visitComputedNames, context)
+            }
+
+            return tsInstance.visitEachChild(current, visit, context)
+        }
+
+        return (root) => visit(root) as Node
+    } ])
+    const rewritten = result.transformed[0]
+
+    result.dispose()
+
+    return rewritten
 }
 
 function mixinRuntimeMembers(

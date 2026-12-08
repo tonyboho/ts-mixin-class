@@ -234,6 +234,16 @@ export function shouldSkipFileName(fileName: string): boolean {
         !/\.[cm]?tsx?$/.test(normalizedFileName)
 }
 
+// A function that binds its own `this` (every function-like DECLARATION but an arrow;
+// signature TYPES such as `() => T` are not runtime scopes).
+export function bindsOwnThis(tsInstance: TypeScript, node: ts.Node): boolean {
+    return tsInstance.isFunctionDeclaration(node) ||
+        tsInstance.isFunctionExpression(node) ||
+        tsInstance.isMethodDeclaration(node) ||
+        tsInstance.isConstructorDeclaration(node) ||
+        tsInstance.isAccessor(node)
+}
+
 export function propertyNameText(tsInstance: TypeScript, name: ts.PropertyName): string | undefined {
     if (tsInstance.isIdentifier(name) || tsInstance.isStringLiteral(name) || tsInstance.isNumericLiteral(name)) {
         return name.text

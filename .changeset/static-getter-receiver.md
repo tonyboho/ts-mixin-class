@@ -2,4 +2,4 @@
 "ts-mixin-class": patch
 ---
 
-A static mixin getter can pass `this` where its class's static type is expected during builds with emit. An inherited getter receives the subclass that called it.
+Static members of a `@mixin` class (getters, setters, methods, `static {}` blocks, field initializers and parameter defaults) can pass `this` where the class's static type is expected in builds with emit. An inherited static member receives the subclass that called it. `this.mix` inside a mixin's static member is reported as TS990012, like any other manual `.mix` of a mixin from the same program.

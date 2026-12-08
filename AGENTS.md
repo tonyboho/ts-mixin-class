@@ -1310,6 +1310,33 @@ class name. The emitted instance interface also types its `["constructor"]` from
 inherited statics: referring to the inferred mixin value there can form a cycle when a graph
 registers classes that reference that same graph. The class bodies retain their own constructor
 type. Guard: `source-transform-cross-package-linearization.t.ts`.
+A static annotation that names the class through `typeof this` (legal in a class body) has no
+meaning in that type literal (TS2683 in both planes, off-screen in source view):
+`staticAnnotationCloner` resolves `typeof this.<own annotated static>` to the static's own
+annotation and degrades anything else to `any` — naming the class value there would
+reintroduce the cycle.
+
+**Static receiver typing (emit).** Inside the factory, `this` in a static context is the inner
+`typeof __X$class`, whose statics come from the `base` parameter — not the public mixin type
+(the generated `.new`, the construction brand, `mix`). Source view keeps a real class, so
+there `this` IS the public type; passing `this` where `typeof X` is expected therefore passed
+`tsc --noEmit` and failed `tsc`. `typeStaticReceiver` (`mixin-factory.ts`) types the receiver
+of EVERY static context as `type __MixinStaticReceiver = typeof X` (a module-level alias, so
+a member-local binding named `X` cannot shadow it): method / accessor / `static {}` bodies get
+one `const __receiver = this as …` after the directive prologue (one binding keeps
+control-flow narrowing across repeated `this.prop` reads); field initializers and parameter
+defaults, which have no body, cast each `this` in place. Nested non-arrow functions and nested
+class bodies keep their own `this` (only their computed names / heritage are rewritten). The
+JS gains the binding; behaviour is unchanged. A consequence on the ban side: `this.mix` /
+`this["mix"]` in any static context of a `@mixin` is a program-local manual application —
+TS990012 in both planes (`staticReceiverMixinName`). *Superseded (kept for context): the first
+fix rewrote static GETTERS only; static methods, setters, blocks and field initializers kept
+the emit-only TS2322.* Known plane difference (pre-existing, not this rewrite): under
+`experimentalDecorators` the source view's real class carries `@mixin()`, so plain TS rejects
+`this` in a static FIELD INITIALIZER (TS2816, decorated class) while emit accepts it — the
+corpus (also built legacy) therefore keeps field initializers out; they are pinned under
+standard decorators in `mixin-static-getter-this.t.ts`. Guards: `mixin-static-getter-this.t.ts`,
+`manual-mix-ban.t.ts`, the `mixin-static-getter-receiver.ts` corpus fixture.
 
 ## Static member collisions (one rule, two carriers)
 

@@ -48,3 +48,13 @@ it("an inherited static getter stores the calling constructor", (t: Test) => {
     t.is(Child.meta.owner, Child)
     t.is(Child.nested.owner, Child)
 })
+
+it("every static context of a mixin receives the calling constructor", (t: Test) => {
+    t.is(Row.make().owner, Row)
+    t.is(Child.make().owner, Child)
+    t.is(Child.withOwner().owner, Child, "a parameter default")
+    t.is(Row.registered?.owner, Row, "a static block")
+
+    Child.register = Row.meta
+    t.is(Child.registered?.owner, Child, "a static setter")
+})

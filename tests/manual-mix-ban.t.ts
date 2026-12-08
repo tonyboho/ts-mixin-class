@@ -87,7 +87,7 @@ it("a manual .mix of a SAME-FILE mixin is rejected with TS990012 — both planes
     t.match(sourceViewOutput, "source.ts(14", "…at the same line")
 })
 
-it("a static getter cannot manually apply its program-local mixin through this", async (t: Test) => {
+it("a static context cannot manually apply its program-local mixin through this", async (t: Test) => {
     const { emit, sourceView } = await buildBothPlanes([ {
         fileName : "source.ts",
         text     : trimIndent(`
@@ -98,12 +98,33 @@ it("a static getter cannot manually apply its program-local mixin through this",
                 static get applied(): unknown {
                     return [this["mix"], (() => this.mix(class {}))()]
                 }
+
+                static method(): unknown {
+                    // A nested function has its own receiver: not the mixin.
+                    const own = function (this: { mix: unknown }): unknown { return this.mix }
+                    return [this.mix, own]
+                }
+
+                static field: unknown = this.mix
+
+                static withDefault(apply: unknown = this.mix): unknown {
+                    return apply
+                }
+
+                static {
+                    void this.mix
+                }
             }
         `)
     } ])
 
     for (const result of [ emit, sourceView ]) {
-        t.equal(commandOutput(result).match(/error TS990012/g)?.length, 2, "both accesses are rejected")
+        t.equal(
+            commandOutput(result).match(/error TS990012/g)?.length,
+            6,
+            `every static receiver access is rejected, the nested function's is not\n${commandOutput(result)}`
+        )
+        t.notMatch(commandOutput(result), /error TS(?!990012)/, "no other diagnostic")
     }
 })
 

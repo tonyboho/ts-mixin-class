@@ -11,7 +11,7 @@ import {
 } from "./model.js"
 import type { SourceFileFacts } from "./source-file-facts.js"
 import { isDeclarationFileName, isNamedClassElement } from "./util.js"
-import { hasModifier } from "./util.js"
+import { bindsOwnThis, hasModifier } from "./util.js"
 import type { TypeScript } from "./util.js"
 
 export function collectMixinClassDiagnostics(
@@ -273,7 +273,7 @@ export function pushManualMixinApplicationDiagnostics(
             // a bare `lib.Logger.mix(...)` use resolves through the namespace-import binding
             // and the registry directly.
             const className = target.kind === tsInstance.SyntaxKind.ThisKeyword
-                ? staticGetterMixinName(tsInstance, ancestors, facts)
+                ? staticReceiverMixinName(tsInstance, ancestors, facts)
                 : ref !== undefined && isProgramLocalMixinRef(ref, context)
                     ? ref.className
                     : ref === undefined
@@ -299,21 +299,41 @@ export function pushManualMixinApplicationDiagnostics(
     tsInstance.forEachChild(sourceFile, visit)
 }
 
-// A static getter has the public constructor as its receiver in emit. Its program-local
-// .mix is subject to the same rule as ClassName.mix, including inside lexical arrows.
-function staticGetterMixinName(tsInstance: TypeScript, ancestors: ts.Node[], facts: SourceFileFacts): string | undefined {
-    // The emit host may hand us a tree without parent pointers.
-    for (let index = ancestors.length - 1; index > 0; index--) {
-        const node = ancestors[index]!
-        if (tsInstance.isClassLike(node)) return undefined
-        if (!tsInstance.isFunctionLike(node) || tsInstance.isArrowFunction(node)) continue
-        if (ancestors[index + 1] && tsInstance.isComputedPropertyName(ancestors[index + 1]!)) continue
-
-        const owner = ancestors[index - 1]!
-        return tsInstance.isGetAccessorDeclaration(node) && hasModifier(tsInstance, node, tsInstance.SyntaxKind.StaticKeyword) &&
-            tsInstance.isClassDeclaration(owner) && facts.classesByDeclaration.get(owner)?.hasMixinDecorator
+// `this` in a static context of a mixin (method, accessor, static block, field initializer)
+// is the mixin itself or a subclass — both planes type it as the public mixin value. Its
+// program-local .mix is subject to the same rule as ClassName.mix, including inside lexical
+// arrows. Walks the recorded ancestors: the emit host may hand us a tree without parent pointers.
+function staticReceiverMixinName(tsInstance: TypeScript, ancestors: ts.Node[], facts: SourceFileFacts): string | undefined {
+    const mixinName      = (owner: ts.Node | undefined): string | undefined => {
+        return owner !== undefined && tsInstance.isClassDeclaration(owner) && facts.classesByDeclaration.get(owner)?.hasMixinDecorator === true
             ? owner.name?.text
             : undefined
+    }
+    const isStaticMember = (member: ts.Node): boolean => {
+        return tsInstance.isClassStaticBlockDeclaration(member) ||
+            (tsInstance.isClassElement(member) && hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword))
+    }
+
+    for (let index = ancestors.length - 1; index >= 0; index--) {
+        const node  = ancestors[index]!
+        const child = ancestors[index + 1]
+
+        // An arrow keeps the enclosing `this`; a computed name or a heritage expression is
+        // evaluated in the scope that encloses its function or class.
+        if (tsInstance.isArrowFunction(node) ||
+            (child !== undefined && (tsInstance.isComputedPropertyName(child) || tsInstance.isHeritageClause(child)))
+        ) {
+            continue
+        }
+
+        // Reached through a member that is not a function: a field initializer.
+        if (tsInstance.isClassLike(node)) {
+            return child !== undefined && tsInstance.isPropertyDeclaration(child) && isStaticMember(child) ? mixinName(node) : undefined
+        }
+
+        if (bindsOwnThis(tsInstance, node) || tsInstance.isClassStaticBlockDeclaration(node)) {
+            return isStaticMember(node) ? mixinName(ancestors[index - 1]) : undefined
+        }
     }
 
     return undefined

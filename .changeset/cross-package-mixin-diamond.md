@@ -2,4 +2,4 @@
 "ts-mixin-class": patch
 ---
 
-Mixins composed through package re-exports now share their common ancestor during C3 replay. Local generic mixins can satisfy published constructor contracts in the editor and during builds, including graphs that register their own atom classes. Conflicting inherited getters produce diagnostics when emitting declarations.
+A mixin imported both through a package re-export and from its own module is treated as one shared ancestor, so mixins built on it compose without applying it twice. Local generic mixins can satisfy constructor types published by another package, in the editor and in builds. Conflicting inherited getters are reported when emitting declarations.

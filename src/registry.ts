@@ -406,8 +406,9 @@ export type Candidate = {
     // `.d.ts` mixins only — see `RegisteredMixin.constructionEnabled`.
     constructionEnabled?      : boolean,
     // Source-file mixins only — see `RegisteredMixin.staticNames`.
-    hasInstanceAccessor?      : boolean,
     staticNames?              : string[],
+    // See `RegisteredMixin.hasInstanceAccessor`.
+    hasInstanceAccessor?      : boolean,
     configProperties          : ConfigProperty[],
     // `.d.ts` construction mixins only — see `RegisteredMixin.configRequiresArgument`.
     configRequiresArgument?   : boolean,

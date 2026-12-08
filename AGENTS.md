@@ -1312,8 +1312,11 @@ default inferred `typeof __X$class` is a flat class type. Guards: `isolated-decl
 (incl. a cross-package PLUGIN-LESS consumer via the `Mix<M, B>` recipe — the public helper in
 `base.ts`), and the declaration corpus builds with the option on.
 
-**Superseded (kept for context):** The original gate above covered only `isolatedDeclarations`.
-It also applies when a factory composes multiple bases and inherits a mixin accessor. TypeScript
+**Second gate — composite accessors.** The same annotation is also emitted when a factory
+composes multiple bases and inherits a mixin accessor (`hasCompositeAccessors` in
+`expandMixinClass`; `.d.ts` dependencies answer through `RegisteredMixin.hasInstanceAccessor`).
+*Superseded (kept for context): the gate above was originally the ONLY one —
+`isolatedDeclarations` alone.* TypeScript
 6.0.3 can crash serializing the anonymous class's merged accessor symbol. The explicit annotation
 keeps the public instance name and allows incompatible inherited getters to receive TS2320 on the
 class name. The emitted instance interface also types its `["constructor"]` from declared own and

@@ -391,9 +391,13 @@ function sourceViewApplyDeclaration(
             statics, factory.createLiteralTypeNode(factory.createStringLiteral("new"))
         ]) : statics
     )
-    // The signature can retain source heritage nodes. The off-screen collapse must only
-    // touch this sibling's copy, or navigation on the real class loses its type arguments.
-    const call = deepCloneNode(tsInstance, factory.createCallSignature(signature.typeParameters, signature.parameters, signature.type))
+    // Every part of the signature is built fresh (`createMixinApplySignature` deep-clones the
+    // type parameters and the required base's type arguments; the statics are generated), so
+    // the off-screen collapse below touches no source node — navigation on the real class
+    // keeps its type arguments. *Superseded (kept for context): the whole signature used to
+    // be deep-cloned here for that guarantee, which doubled the source-view transform time
+    // on large mixin graphs.*
+    const call = factory.createCallSignature(signature.typeParameters, signature.parameters, signature.type)
 
     return preserveSourceViewGeneratedClassLikeRange(
         tsInstance,

@@ -1,9 +1,9 @@
 import type * as ts from "typescript"
-import { localChainIndexSignatures } from "./construction-chain.js"
+import { dottedExpressionText } from "./entity-name.js"
 import { cloneExpressionWithTypeArguments, heritageTypeToTypeReference } from "./expand-util.js"
 import type { TransformOptions } from "./model.js"
 import { mixinInstanceConstructorLocalName } from "./naming.js"
-import { getSourceFileFacts, type SourceFileFacts } from "./source-file-facts.js"
+import { getSourceFileFacts, qualifiedLocalClassFacts, type ClassFacts, type SourceFileFacts } from "./source-file-facts.js"
 import { collapseSubtreeTextRange, generatedTextRange, preserveTextRange } from "./text-range.js"
 import { hasModifier, propertyNameText } from "./util.js"
 import type { TypeScript } from "./util.js"
@@ -130,23 +130,69 @@ export function canDeclareMixinConstructor(
         member.name !== undefined && isConstructorProperty(tsInstance, member.name) &&
         !hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword)) &&
         constructorIndex?.hasIndexedHeritage(sourceFile.fileName, declaration) !== true &&
-        !hasConstructorIndex(tsInstance, localHeritageIndexes(
+        !localHeritageHasConstructorIndex(
             tsInstance,
             sourceFile,
             declaration.heritageClauses?.flatMap((clause) => [ ...clause.types ]) ?? [],
             facts
-        ))
+        )
 }
 
-function localHeritageIndexes(
+// Per file: whether the local class a heritage NAME resolves to reaches an index signature
+// that could cover "constructor" — through its own members, the mixins it implements or its
+// extends chain. Memoized per name: every mixin and consumer of a file asks about the same
+// dependency closure, and walking that closure afresh for each class made the check
+// quadratic in the graph. A cycle (only possible in already-diagnosed code) reads the
+// in-progress entry as "no index".
+const localConstructorIndexByName = new WeakMap<SourceFileFacts, Map<string, boolean>>()
+
+function localHeritageHasConstructorIndex(
     tsInstance: TypeScript,
     sourceFile: ts.SourceFile,
     heritage: readonly ts.ExpressionWithTypeArguments[],
     facts: SourceFileFacts
-): ts.IndexSignatureDeclaration[] {
-    const seen = new Set<string>()
+): boolean {
+    let cache = localConstructorIndexByName.get(facts)
 
-    return heritage.flatMap((type) => localChainIndexSignatures(tsInstance, sourceFile, type, facts, seen))
+    if (cache === undefined) {
+        cache = new Map()
+        localConstructorIndexByName.set(facts, cache)
+    }
+
+    const memo   = cache
+    const byName = (name: string, resolve: () => ClassFacts | undefined): boolean => {
+        const cached = memo.get(name)
+
+        if (cached !== undefined) {
+            return cached
+        }
+
+        memo.set(name, false)
+
+        const local  = resolve()
+        const result = local !== undefined && (
+            hasConstructorIndex(tsInstance, local.indexSignatures) ||
+            local.implementsIdentifierNames.some((implemented) => byName(implemented, () => facts.classesByName.get(implemented))) ||
+            (local.extendsType !== undefined && byType(local.extendsType))
+        )
+
+        memo.set(name, result)
+
+        return result
+    }
+    const byType = (type: ts.ExpressionWithTypeArguments): boolean => {
+        const expression = type.expression
+
+        if (tsInstance.isIdentifier(expression)) {
+            return byName(expression.text, () => facts.classesByName.get(expression.text))
+        }
+
+        const dotted = dottedExpressionText(tsInstance, expression)
+
+        return dotted !== undefined && byName(dotted, () => qualifiedLocalClassFacts(tsInstance, sourceFile, expression, facts))
+    }
+
+    return heritage.some(byType)
 }
 
 export function mixinConstructorSignature(
@@ -203,7 +249,7 @@ export function mergedMixinConstructorSignatures(
     facts: SourceFileFacts,
     indexedHeritage: boolean
 ): ts.PropertySignature[] {
-    if (heritage.length < 2 || indexedHeritage || hasConstructorIndex(tsInstance, localHeritageIndexes(tsInstance, sourceFile, heritage, facts))) {
+    if (heritage.length < 2 || indexedHeritage || localHeritageHasConstructorIndex(tsInstance, sourceFile, heritage, facts)) {
         return []
     }
 

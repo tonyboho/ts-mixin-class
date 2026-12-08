@@ -1,7 +1,7 @@
 import type * as ts from "typescript"
 import { anyConstructorLocalName, mixinApplicationLocalName } from "./naming.js"
 import { requiredBaseType } from "./heritage.js"
-import { heritageTypeToTypeReference } from "./expand-util.js"
+import { expressionToEntityName } from "./entity-name.js"
 import { deepCloneNode, stripVarianceAnnotations } from "./util.js"
 import type { TypeScript } from "./util.js"
 
@@ -16,11 +16,16 @@ export function createMixinApplySignature(
     const baseTypeParameterName = mixinApplyBaseTypeParameterName(declaration)
     const requiredBase          = requiredBaseType(tsInstance, declaration)
     // `AnyConstructor<requiredBase>` (or `<any>`). Built fresh per use so the same node is
-    // never shared between the constraint and the default position.
+    // never shared between the constraint and the default position — nor with the source
+    // heritage: the base's type arguments are deep-cloned, so a caller may collapse the
+    // signature's ranges without touching the user's `extends Base<…>` clause.
     const baseConstraint = (): ts.TypeReferenceNode => factory.createTypeReferenceNode(anyConstructorLocalName, [
         requiredBase === undefined
             ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-            : heritageTypeToTypeReference(tsInstance, requiredBase)
+            : factory.createTypeReferenceNode(
+                expressionToEntityName(tsInstance, requiredBase.expression),
+                requiredBase.typeArguments?.map((typeArgument) => deepCloneNode(tsInstance, typeArgument))
+            )
     ])
     // `__MixinBase` normally stays a REQUIRED type parameter: that is what forces a caller
     // who supplies the mixin's own type arguments explicitly to also supply the base type

@@ -196,3 +196,43 @@ it("the TS2416 artifact twin is renamed onto the user's mixin and deduped away",
         )
     }
 })
+
+// Source view re-states a mixin's required base (with its type arguments) inside the generated
+// `.mix` member type, collapsed off-screen onto the character preceding the mixin. An error in
+// those type arguments must be reported once, on the user's heritage — not repeated on the
+// unrelated statement before the mixin (`const x = 15`), and never as a name read from that
+// gap (`Cannot find name '}'`).
+const requiredBaseArgumentErrors = trimIndent(`
+    import { mixin } from "ts-mixin-class"
+
+    export class Base<T extends string> { value!: T }
+
+    const x = 15
+
+    @mixin()
+    export class Narrowed<T> extends Base<number> {
+        own! : T
+    }
+
+    @mixin()
+    export class Unresolved<T> extends Base<Missing> {
+        other! : T
+    }
+
+    void x
+`)
+
+it("an error in a mixin's required-base type arguments is reported once, on its heritage", async (t: Test) => {
+    const { emit, sourceView } = await buildBothPlanes(requiredBaseArgumentErrors)
+
+    for (const [ label, result ] of [ [ "emit", emit ], [ "source view", sourceView ] ] as const) {
+        const output = commandOutput(result)
+
+        t.ne(result.exitCode, 0, `${label}: both base references are rejected`)
+        t.is(output.split("error TS2344").length - 1, 1, `${label}: ONE constraint violation.\n${output}`)
+        t.match(output, "source.ts(8,", `${label}: on the narrowed mixin's heritage line`)
+        t.match(output, "Cannot find name 'Missing'", `${label}: the unresolved name`)
+        t.notMatch(output, "source.ts(5,", `${label}: nothing on the statement before the mixin`)
+        t.notMatch(output, "Cannot find name '}'", `${label}: no collapsed-position render leaks`)
+    }
+})

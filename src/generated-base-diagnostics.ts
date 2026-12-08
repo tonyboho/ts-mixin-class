@@ -1,7 +1,7 @@
 import type * as ts from "typescript"
 
 import { implementsTypes } from "./heritage.js"
-import { consumerBaseSuffix } from "./naming.js"
+import { consumerBaseSuffix, mixinApplySuffix } from "./naming.js"
 import type { TypeScript } from "./util.js"
 
 // Diagnostics the checker raises ON a generated `__X$base` interface itself — a member type
@@ -28,7 +28,10 @@ type GeneratedBaseEntry = {
 
 type GeneratedBaseIndex = {
     byNameStart    : Map<number, GeneratedBaseEntry>,
-    byConsumerName : Map<string, GeneratedBaseEntry[]>
+    byConsumerName : Map<string, GeneratedBaseEntry[]>,
+    // Source view only: every generated `__X$apply` interface, keyed by the error-span start
+    // its collapsed subtree reports at, mapped to the mixin class `X` that owns it.
+    applyOwners    : Map<number, ts.ClassDeclaration[]>
 }
 
 type TypeScriptWithSkipTrivia = TypeScript & {
@@ -37,9 +40,9 @@ type TypeScriptWithSkipTrivia = TypeScript & {
 
 const indexCache = new WeakMap<ts.SourceFile, GeneratedBaseIndex>()
 
-function consumerNameOfGeneratedBase(name: string): string | undefined {
-    return name.startsWith("__") && name.endsWith(consumerBaseSuffix) && name.length > 2 + consumerBaseSuffix.length
-        ? name.slice(2, -consumerBaseSuffix.length)
+function ownerNameOfGenerated(name: string, suffix: string): string | undefined {
+    return name.startsWith("__") && name.endsWith(suffix) && name.length > 2 + suffix.length
+        ? name.slice(2, -suffix.length)
         : undefined
 }
 
@@ -57,21 +60,36 @@ function generatedBaseIndexOf(tsInstance: TypeScript, file: ts.SourceFile): Gene
         return cached
     }
 
-    const index: GeneratedBaseIndex = { byNameStart: new Map(), byConsumerName: new Map() }
+    const index: GeneratedBaseIndex = { byNameStart: new Map(), byConsumerName: new Map(), applyOwners: new Map() }
 
     const visitList = (statements: readonly ts.Statement[]): void => {
+        // The generated siblings are spliced right before their owner class, in the same
+        // statement list — on both planes.
+        const ownerAfter = (position: number, name: string): ts.ClassDeclaration | undefined => statements
+            .slice(position + 1)
+            .find((candidate): candidate is ts.ClassDeclaration => {
+                return tsInstance.isClassDeclaration(candidate) && candidate.name?.text === name
+            })
+
         statements.forEach((statement, position) => {
             if (tsInstance.isInterfaceDeclaration(statement)) {
-                const consumerName = consumerNameOfGeneratedBase(statement.name.text)
+                const consumerName = ownerNameOfGenerated(statement.name.text, consumerBaseSuffix)
+                const mixinName    = ownerNameOfGenerated(statement.name.text, mixinApplySuffix)
+                const mixin        = mixinName === undefined ? undefined : ownerAfter(position, mixinName)
+
+                if (mixin !== undefined) {
+                    const start  = errorSpanStart(tsInstance, file, statement)
+                    const owners = index.applyOwners.get(start)
+
+                    if (owners === undefined) {
+                        index.applyOwners.set(start, [ mixin ])
+                    } else {
+                        owners.push(mixin)
+                    }
+                }
 
                 if (consumerName !== undefined) {
-                    // The generated siblings are spliced right before their consumer, in the
-                    // same statement list — on both planes.
-                    const consumer                  = statements
-                        .slice(position + 1)
-                        .find((candidate): candidate is ts.ClassDeclaration => {
-                            return tsInstance.isClassDeclaration(candidate) && candidate.name?.text === consumerName
-                        })
+                    const consumer                  = ownerAfter(position, consumerName)
                     const entry: GeneratedBaseEntry = {
                         declaration : statement,
                         consumerName,
@@ -141,6 +159,39 @@ export function relocateGeneratedBaseDiagnostics<Diagnostic extends ts.Diagnosti
     diagnostics: readonly Diagnostic[]
 ): Diagnostic[] {
     return diagnostics.map((diagnostic) => relocateGeneratedBaseDiagnostic(tsInstance, diagnostic))
+}
+
+// Source view publishes a mixin's typed `.mix` member through a generated `__X$apply`
+// interface whose call signature re-states the required base reference (`Base<Args>`, its type
+// arguments cloned) and the dependency statics. The interface is collapsed off-screen
+// (source-view invariant #8), so an error in those references — an unresolved name, a violated
+// constraint — is checked a SECOND time there and surfaces on the gap character preceding the
+// mixin (the `}` of the previous class, the `5` of `const x = 15`), a TS2304 even printing that
+// character as the missing name. The user's own heritage already carries the real report, so
+// the repeat is dropped — only when a diagnostic of the same code lies in the owner's heritage
+// clauses in this batch, which keeps any error that exists nowhere else.
+export function removeDuplicateApplyDiagnostics<Diagnostic extends ts.Diagnostic>(
+    tsInstance: TypeScript,
+    diagnostics: readonly Diagnostic[]
+): Diagnostic[] {
+    return diagnostics.filter((diagnostic) => {
+        const { file, start, code } = diagnostic
+
+        if (file === undefined || start === undefined) {
+            return true
+        }
+
+        const owners = generatedBaseIndexOf(tsInstance, file).applyOwners.get(start)
+
+        return owners === undefined || !owners.some((owner) => {
+            const heritage = owner.heritageClauses
+
+            return heritage !== undefined && diagnostics.some((other) => {
+                return other !== diagnostic && other.file === file && other.code === code &&
+                    other.start !== undefined && heritage.pos <= other.start && other.start < heritage.end
+            })
+        })
+    })
 }
 
 function relocateGeneratedBaseDiagnostic<Diagnostic extends ts.Diagnostic>(

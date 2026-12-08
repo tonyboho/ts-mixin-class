@@ -628,6 +628,16 @@ Violating any of these produces confusing tsserver errors or crashes.
       in the library so definition and references have a real target; TS990012 still diagnoses
       direct local use. Guard: `manual-mix-ban.t.ts`, `tsserver-diagnostics.t.ts` (code rides through the
       IDE), `declaration-fixture-suite/src/package-manual-mix*.t.ts` (the allowed side).
+      The collapsed `__X$apply` signature re-states the required base WITH its cloned type
+      arguments, so an error in them (unresolved name, violated constraint) is checked twice:
+      the repeat lands on the gap character before the mixin — on unrelated user code, a
+      TS2304 even naming that character (`Cannot find name '}'`). The diagnostics seam drops
+      it (`removeDuplicateApplyDiagnostics`) only when the same code is already reported in
+      the owner's heritage clauses in the batch. The signature must still be built from fresh
+      nodes — the collapse would otherwise move the SOURCE type arguments off-screen — but
+      only the type parameters and base type arguments need cloning: a whole-signature
+      `deepCloneNode` once doubled the source-view transform on large graphs. Guard:
+      `diagnostic-base-names.t.ts`.
     - **`this`-typed accessors fall back to a PROPERTY signature in the generated interface**
       (`containsThisType` in `interface-members.ts`): a `this` type anywhere inside an
       INTERFACE accessor's annotation crashes plain TypeScript 6.0's checker (a regression —

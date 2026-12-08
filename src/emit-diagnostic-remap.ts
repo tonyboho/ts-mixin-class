@@ -6,7 +6,7 @@ import { generatedStaticNewMarker } from "./construction-config.js"
 import { rewriteConstructionFactoryComparison } from "./construction-factory-diagnostics.js"
 import { rewriteGeneratedNameDiagnostics } from "./diagnostic-name-rewrite.js"
 import { relocateCarrierDiagnostics } from "./diagnostic-carrier.js"
-import { relocateGeneratedBaseDiagnostics } from "./generated-base-diagnostics.js"
+import { relocateGeneratedBaseDiagnostics, removeDuplicateApplyDiagnostics } from "./generated-base-diagnostics.js"
 import {
     composeEmittedSourceMap,
     precedingMappingIndex,
@@ -290,7 +290,10 @@ export function wrapProgramDiagnostics(
     // (a collision check) is moved onto the heritage span it reports about the same way —
     // `diagnostic-carrier.ts`.
     const relocate        = <Diagnostic extends ts.Diagnostic>(diagnostics: readonly Diagnostic[]): Diagnostic[] => {
-        return relocateCarrierDiagnostics(tsInstance, relocateGeneratedBaseDiagnostics(tsInstance, diagnostics))
+        return relocateCarrierDiagnostics(
+            tsInstance,
+            relocateGeneratedBaseDiagnostics(tsInstance, removeDuplicateApplyDiagnostics(tsInstance, diagnostics))
+        )
     }
     const processSemantic = (diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] => {
         // Match TS2545 on the checked class before relocation or remapping changes its span.

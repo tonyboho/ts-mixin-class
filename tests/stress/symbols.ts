@@ -14,30 +14,34 @@ export type LineOffset = {
 }
 
 export type SymbolSite = {
-    fileName          : string,
-    name              : string,
+    fileName            : string,
+    name                : string,
     // Position to aim the request at (the first character of the identifier).
-    query             : LineOffset,
+    query               : LineOffset,
     // The exact identifier span, for "highlight is exactly on the symbol" checks.
-    start             : LineOffset,
-    end               : LineOffset,
+    start               : LineOffset,
+    end                 : LineOffset,
     // True when the identifier sits inside a class heritage clause (the base name
     // or a type argument of an `extends`/`implements` clause). Most of these resolve
     // since the navigable-base fast path; the residual gap is `implements` mixin
     // references — see `inClassExtends`.
-    inHeritageClause  : boolean,
+    inHeritageClause    : boolean,
     // True when the identifier sits in the EXTENDS clause of ANY class — consumers,
     // plain classes and `@mixin` classes alike (the navigable-base fast path covers
     // a well-typed mixin's own required-base heritage too). These positions must
     // resolve — an empty references result there is a regression.
-    inClassExtends    : boolean,
+    inClassExtends      : boolean,
     // True when the identifier is the member name of a property access (`obj.member`).
     // An access to a non-existent member has no symbol, so it legitimately returns
     // empty references (e.g. a deliberate negative-test `obj.noSuchStatic`).
-    isMemberName      : boolean,
-    // The parser represents the receiver keyword in `typeof this` as an Identifier.
-    isTypeQueryThis   : boolean,
-    staticThisStarts? : ReadonlySet<number>
+    isMemberName        : boolean,
+    // The parser represents the receiver keyword in `typeof this` / `typeof this.x` as an
+    // Identifier. Native TS returns no references for a bare `typeof this`; for `typeof this.x`
+    // inside a class it resolves the receiver to the class itself and returns the CLASS's
+    // references — without the keyword site. `typeQueryThisClass` names that class.
+    isTypeQueryThis     : boolean,
+    typeQueryThisClass? : string,
+    staticThisStarts?   : ReadonlySet<number>
 }
 
 export function collectIdentifierSites(file: CorpusFile): SymbolSite[] {
@@ -58,7 +62,7 @@ export function collectIdentifierSites(file: CorpusFile): SymbolSite[] {
                 inHeritageClause : ts.findAncestor(node, (ancestor) => ts.isHeritageClause(ancestor)) !== undefined,
                 inClassExtends   : isInClassExtendsClause(node),
                 isMemberName     : ts.isPropertyAccessExpression(node.parent) && node.parent.name === node,
-                isTypeQueryThis  : node.text === "this" && ts.isTypeQueryNode(node.parent) && node.parent.exprName === node,
+                ...typeQueryThisFacts(node),
                 staticThisStarts : ts.isClassLike(node.parent) && node.parent.name === node
                     ? classStaticThisStarts(node.parent, sourceFile)
                     : undefined
@@ -71,6 +75,24 @@ export function collectIdentifierSites(file: CorpusFile): SymbolSite[] {
     visit(sourceFile)
 
     return sites
+}
+
+function typeQueryThisFacts(node: ts.Identifier): { isTypeQueryThis: boolean, typeQueryThisClass?: string } {
+    if (node.text !== "this") {
+        return { isTypeQueryThis: false }
+    }
+
+    let entity: ts.EntityName = node
+
+    while (ts.isQualifiedName(entity.parent) && entity.parent.left === entity) {
+        entity = entity.parent
+    }
+
+    if (!ts.isTypeQueryNode(entity.parent) || entity.parent.exprName !== entity) {
+        return { isTypeQueryThis: false }
+    }
+
+    return { isTypeQueryThis: true, typeQueryThisClass: ts.findAncestor(node, ts.isClassLike)?.name?.text }
 }
 
 // Native Find All References on a class declaration includes the literal `this` tokens in

@@ -28,7 +28,10 @@ import type { LineOffset, SymbolSite } from "./stress/symbols.js"
 //      Every symbol references itself, so a non-empty result that omits the query
 //      site means the position resolved to a generated node instead of the source
 //      declaration — exactly the bug where find-all-references on a consumer class
-//      name returned its usages but not its own declaration, and
+//      name returned its usages but not its own declaration. The one native exception
+//      is the receiver of `typeof this.x`: TS resolves it to the enclosing class and
+//      returns the class's references without the keyword site, so there every span
+//      must highlight the class name instead, and
 //   4. an *empty* result is only tolerated where it is legitimately expected:
 //      identifiers inside a class heritage clause (the heritage-rewrite navigation
 //      gap — a rewritten `extends`/`implements` resolves its base name and type
@@ -72,9 +75,10 @@ it("tsserver find-all-references succeeds on every fixture symbol with exact sou
         }
 
         let failure: string | undefined
-        let withSelf     = 0
-        let emptyResults = 0
-        let spanChecks   = 0
+        let withSelf       = 0
+        let classReceivers = 0
+        let emptyResults   = 0
+        let spanChecks     = 0
 
         const describe = (site: SiteWithFile): string =>
             `${site.fileName} symbol ${JSON.stringify(site.name)} ` +
@@ -142,6 +146,11 @@ it("tsserver find-all-references succeeds on every fixture symbol with exact sou
                 }
             } else if (refs.some((ref) => ref.file === site.file && sameLineOffset(ref.start, site.start))) {
                 withSelf++
+            } else if (site.isTypeQueryThis && site.typeQueryThisClass !== undefined) {
+                // Native TS: `typeof this.x` resolves its receiver to the enclosing class and
+                // returns the class's references, never the keyword site — each span is
+                // checked against the class name below.
+                classReceivers++
             } else {
                 failure = [
                     "Find-all-references returned locations but not the query site itself.",
@@ -163,8 +172,9 @@ it("tsserver find-all-references succeeds on every fixture symbol with exact sou
                 const start       = positionToIndex(text, ref.start)
                 const highlighted = text.slice(start, positionToIndex(text, ref.end))
                 const staticThis  = highlighted === "this" && ref.file === site.file && site.staticThisStarts?.has(start)
+                const expected    = site.isTypeQueryThis && site.typeQueryThisClass !== undefined ? site.typeQueryThisClass : site.name
 
-                if (highlighted !== site.name && !staticThis) {
+                if (highlighted !== expected && !staticThis) {
                     failure = [
                         "A reference span did not match the symbol name or an exact static receiver of the queried class.",
                         `seed=${seed}  (reproduce: MIXIN_STRESS_SEED=${seed} pnpm test)`,
@@ -195,6 +205,7 @@ it("tsserver find-all-references succeeds on every fixture symbol with exact sou
 
         t.pass(
             `Ran ${iterations} references requests (${withSelf} included the query site, ` +
+                `${classReceivers} \`typeof this.x\` receivers resolved to their class, ` +
                 `${emptyResults} expected empty results, ${spanChecks} reference spans checked) ` +
                 `over ${sites.length} symbols in ${corpus.length} files, seed=${seed}, every span exact, ` +
                 `every non-empty result self-inclusive, and no unexpected empty result.`

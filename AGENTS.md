@@ -1371,6 +1371,27 @@ class name. The emitted instance interface also types its `["constructor"]` from
 inherited statics: referring to the inferred mixin value there can form a cycle when a graph
 registers classes that reference that same graph. The class bodies retain their own constructor
 type. Guard: `source-transform-cross-package-linearization.t.ts`.
+
+**The declared statics write each dependency as an inline mapped type** —
+`{ [Key in keyof typeof Dep as Exclude<Key, "prototype" | "mix" | keyof RuntimeMixinClass | …>]:
+(typeof Dep)[Key] }` (`createFactoryStaticsType`: the emit interface's `["constructor"]`, the
+source-view `$apply` statics; and the factory return annotation). Comparing two mixin instance
+types (`interface M27 extends M26`, the dependency array handed to `defineMixinClass`) compares
+their constructor properties. For two instantiations of one ALIAS the checker compares the alias
+ARGUMENTS — the dependency values, whose `prototype` leads back to the instance types one level
+lower — so each level of a diamond-shaped graph opened new pairs, and the "already comparing
+this pair" guard never fired. The mapped type has no alias and is compared member by member;
+iterating `keyof typeof Dep` keeps `readonly` and `?`. *Superseded (kept for context): the
+statics were `Omit<ClassStatics<typeof Dep>, …>`. With user statics in a graph of diamonds (each
+mixin applying 2+ others) that produced TS2321 "Excessive stack depth" on valid code from ~26
+levels in both planes, and ~4 s of check time on the 40-mixin bench graph with one static per
+mixin (0.8 s now). A graph without user statics was unaffected: empty bags are accepted without
+descending. Under `isolatedDeclarations` the same descent through the factory return annotation
+was EXPONENTIAL from tiny graphs (0.0.19: 4.5 s at depth 12, 42 s at depth 16; now 0.6 / 0.9 s).
+`typeof Self` (the cf48c9d form) also avoids the descent, but brings back the inference cycle
+above. `Dep["constructor"]` was tried and hung.* The factory `base` parameter keeps the `Omit`
+form: it is never the subject of an instance comparison. Guards: the deep-diamond test in
+`mixin-instance-constructor.t.ts`, `isolated-declarations.t.ts`.
 A static annotation that names the class through `typeof this` (legal in a class body) has no
 meaning in that type literal (TS2683 in both planes, off-screen in source view):
 `staticAnnotationCloner` resolves `typeof this.<own annotated static>` to the static's own

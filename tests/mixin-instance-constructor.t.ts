@@ -210,3 +210,70 @@ it("mixin instances expose their constructor's statics in both planes and in dec
         await fixture.dispose()
     }
 })
+
+// Every mixin applies its two predecessors, and every mixin declares a static, so the graph
+// is a deep chain of diamonds. Comparing two mixin instance types (`interface M27 extends
+// M26`, the dependency array handed to `defineMixinClass`) goes through their
+// `["constructor"]` statics. Statics written as `Omit<ClassStatics<typeof M26>, …>` let the
+// checker compare the alias ARGUMENTS — the dependency VALUES, whose `prototype` leads back to
+// the instance types one level lower — so every level opened new pairs until TypeScript gave up
+// with TS2321 "Excessive stack depth" on valid code (from depth ~26).
+it("a deep diamond of mixins with statics typechecks in both planes", async (t: Test) => {
+    const depth  = 30
+    const mixins = Array.from({ length: depth }, (_, index) => {
+        const dependencies = [ index - 1, index - 2 ].filter((dependency) => dependency >= 0)
+
+        return {
+            fileName : `m${index}.ts`,
+            text     : [
+                `import { mixin } from "ts-mixin-class"`,
+                ...dependencies.map((dependency) => `import { M${dependency} } from "./m${dependency}.js"`),
+                "",
+                "@mixin()",
+                `export class M${index}${dependencies.length === 0 ? "" : ` implements ${dependencies.map((dependency) => `M${dependency}`).join(", ")}`} {`,
+                `    static ${index === 0 ? "readonly " : ""}tag${index}: number = ${index}`,
+                `    value${index}: number = ${index}`,
+                "}",
+                ""
+            ].join("\n")
+        }
+    })
+    const probe   = {
+        fileName : "probe.ts",
+        text     : trimIndent(`
+            import { M0 } from "./m0.js"
+            import { M${depth - 2} } from "./m${depth - 2}.js"
+            import { M${depth - 1} } from "./m${depth - 1}.js"
+
+            export class Consumer implements M${depth - 1} {}
+            export class OtherConsumer implements M${depth - 2} {}
+
+            const instance = new Consumer()
+            export const first: number = instance.constructor.tag0
+            export const last: number = instance.constructor.tag${depth - 1}
+            export const value: number = instance.value0
+            export const ancestor: M0 = instance
+            export const mixed = [ instance, new OtherConsumer() ]
+            export const mixinValues = [ M${depth - 1}, M${depth - 2}, M0 ]
+
+            export function checkTypes(): void {
+                // @ts-expect-error an inherited readonly static stays readonly
+                instance.constructor.tag0 = 1
+                // @ts-expect-error a nonexistent static remains an error
+                instance.constructor.missing
+            }
+        `)
+    }
+    const fixture = await createTypeScriptFixture({
+        experimentalDecorators : false,
+        sourceFiles            : [ ...mixins, probe ]
+    })
+    const tsc     = path.join(packageRoot, "node_modules", "typescript", "bin", "tsc")
+
+    try {
+        assertSuccessfulCommand(t, await runCommand("node", [ tsc, "-p", fixture.tsconfigFile, "--noEmit" ], fixture.directory), "typecheck with --noEmit")
+        assertSuccessfulCommand(t, await runCommand("node", [ tsc, "-p", fixture.tsconfigFile ], fixture.directory), "emit JS")
+    } finally {
+        await fixture.dispose()
+    }
+})

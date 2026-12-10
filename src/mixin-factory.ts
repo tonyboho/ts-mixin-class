@@ -181,23 +181,36 @@ function createFactoryReturnType(
             factorySignatureParameters(tsInstance, ownConstructor.parameters),
             instanceType
         ))
-    return intersectionOrSingle(tsInstance, [ head, ...factoryStaticTypes(tsInstance, declaration, context) ])
+    return intersectionOrSingle(tsInstance, [ head, ...factoryStaticTypes(tsInstance, declaration, context, "mapped") ])
 }
 
 // The constructor property references the declared statics independently of the mixin value:
 // inferring that value can itself require checking an atom whose graph is this mixin.
+//
+// The dependency statics are inline mapped types, not `Omit<ClassStatics<typeof Dep>, …>`.
+// Comparing two mixin instance types compares their constructor properties; for two
+// instantiations of one ALIAS the checker compares the alias arguments — the dependency
+// values, whose `prototype` leads back to the instance types one level lower. Each level of
+// a diamond-shaped graph opened new pairs, and from ~26 levels the checker gave up with
+// TS2321 "Excessive stack depth" on valid code. An inline mapped type has no alias, so it is
+// compared member by member. Iterating `keyof typeof Dep` keeps `readonly` and `?`.
 export function createFactoryStaticsType(tsInstance: TypeScript, declaration: ts.ClassDeclaration, context: FileMixinContext): ts.TypeNode {
-    const parts = factoryStaticTypes(tsInstance, declaration, context)
+    const parts = factoryStaticTypes(tsInstance, declaration, context, "mapped")
 
     return parts.length === 0 ? tsInstance.factory.createKeywordTypeNode(tsInstance.SyntaxKind.ObjectKeyword) : intersectionOrSingle(tsInstance, parts)
 }
 
-function factoryStaticTypes(tsInstance: TypeScript, declaration: ts.ClassDeclaration, context: FileMixinContext): ts.TypeNode[] {
+function factoryStaticTypes(
+    tsInstance: TypeScript,
+    declaration: ts.ClassDeclaration,
+    context: FileMixinContext,
+    dependencyStatics: DependencyStaticsForm = "omit"
+): ts.TypeNode[] {
     const own = createFactoryStaticsLiteral(tsInstance, declaration)
 
     return [
         ...(own.members.length === 0 ? [] : [ own ]),
-        ...baseStaticsTypes(tsInstance, declaration, context, ownStaticMemberNames(tsInstance, declaration))
+        ...baseStaticsTypes(tsInstance, declaration, context, ownStaticMemberNames(tsInstance, declaration), [], dependencyStatics)
     ]
 }
 
@@ -985,7 +998,9 @@ function baseStaticsTypes(
     shadowedNames: readonly string[] = [],
     // Keys to exclude from the DEPENDENCY statics only (the required base keeps them) —
     // see `createBaseParameter`'s `replaceDependencyStaticNew`.
-    dependencyShadowedNames: readonly string[] = []
+    dependencyShadowedNames: readonly string[] = [],
+    // How a dependency's statics are written — see `createFactoryStaticsType`.
+    dependencyStatics: DependencyStaticsForm = "omit"
 ): ts.TypeNode[] {
     const factory            = tsInstance.factory
     const requiredBase       = requiredBaseType(tsInstance, declaration)
@@ -1015,11 +1030,10 @@ function baseStaticsTypes(
         // names, which the user's file cannot name (TS4023/TS4025 on the exported factory).
         ...localMixinRefs(tsInstance, context, dependencyHeritage)
             .filter((ref) => ref.localValueName !== undefined)
-            .map((ref) => factory.createTypeReferenceNode("Omit", [
-                factory.createTypeReferenceNode(classStaticsLocalName, [
+            .map((ref) => {
+                const value   = (): ts.TypeQueryNode =>
                     factory.createTypeQueryNode(dottedNameToEntityName(tsInstance, ref.localValueName as string))
-                ]),
-                factory.createUnionTypeNode([
+                const omitted = [
                     factory.createLiteralTypeNode(factory.createStringLiteral("mix")),
                     factory.createTypeOperatorNode(
                         tsInstance.SyntaxKind.KeyOfKeyword,
@@ -1027,9 +1041,47 @@ function baseStaticsTypes(
                     ),
                     ...shadowedLiterals(),
                     ...dependencyShadowedLiterals()
-                ])
-            ]))
+                ]
+
+                return dependencyStatics === "omit"
+                    ? factory.createTypeReferenceNode("Omit", [
+                        factory.createTypeReferenceNode(classStaticsLocalName, [ value() ]),
+                        factory.createUnionTypeNode(omitted)
+                    ])
+                    : mappedStaticsType(tsInstance, value, omitted)
+            })
     ]
+}
+
+type DependencyStaticsForm = "omit" | "mapped"
+
+// `{ [P in keyof typeof Dep as Exclude<P, "prototype" | omitted>]: (typeof Dep)[P] }`
+function mappedStaticsType(
+    tsInstance: TypeScript,
+    value: () => ts.TypeQueryNode,
+    omitted: readonly ts.TypeNode[]
+): ts.MappedTypeNode {
+    const factory = tsInstance.factory
+    const key     = "Key"
+
+    return factory.createMappedTypeNode(
+        undefined,
+        factory.createTypeParameterDeclaration(
+            undefined,
+            key,
+            factory.createTypeOperatorNode(tsInstance.SyntaxKind.KeyOfKeyword, value())
+        ),
+        factory.createTypeReferenceNode("Exclude", [
+            factory.createTypeReferenceNode(key, undefined),
+            factory.createUnionTypeNode([
+                factory.createLiteralTypeNode(factory.createStringLiteral("prototype")),
+                ...omitted
+            ])
+        ]),
+        undefined,
+        factory.createIndexedAccessTypeNode(value(), factory.createTypeReferenceNode(key, undefined)),
+        undefined
+    )
 }
 
 // `Omit<type, k1 | k2 | …>`, or the type untouched when there is nothing to omit.

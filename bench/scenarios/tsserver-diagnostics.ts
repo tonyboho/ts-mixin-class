@@ -10,9 +10,15 @@ import {
 } from "../fixtures/generator.js"
 import type { BenchConfig } from "../lib/env.js"
 import { scenarioSizes } from "../lib/env.js"
+import { measureRow } from "../lib/measure.js"
 import { generatedRoot, packageRoot, tsserverFile } from "../lib/paths.js"
 import type { BenchReport, BenchRow } from "../lib/report.js"
-import { assertSuccessfulTsServerResponse, createTsServerSession, openFile } from "../lib/tsserver-session.js"
+import {
+    assertNoDiagnostics,
+    assertSuccessfulTsServerResponse,
+    createTsServerSession,
+    openFile
+} from "../lib/tsserver-session.js"
 
 // End-to-end source-view path: one `semanticDiagnosticsSync` request against a
 // freshly opened consumer file in a real tsserver.
@@ -27,17 +33,9 @@ export async function runTsServerDiagnostics(config: BenchConfig): Promise<Bench
             scenario
         })
 
-        for (let index = 0; index < config.warmups; index++) {
-            await runSemanticDiagnosticsRequest(fixture.directory, fixture.consumerFile)
-        }
-
-        const samples: number[] = []
-
-        for (let index = 0; index < config.iterations; index++) {
-            samples.push(await runSemanticDiagnosticsRequest(fixture.directory, fixture.consumerFile))
-        }
-
-        rows.push({ name: scenarioDirectoryName(scenario), samples })
+        rows.push(await measureRow(scenarioDirectoryName(scenario), config, async () => {
+            return { duration: await runSemanticDiagnosticsRequest(fixture.directory, fixture.consumerFile) }
+        }))
     }
 
     return { id: "tsserver-diagnostics", title: "Tsserver semantic diagnostics", rows }
@@ -71,6 +69,7 @@ async function runSemanticDiagnosticsRequest(fixtureDirectory: string, consumerF
         const duration = performance.now() - start
 
         assertSuccessfulTsServerResponse(response, "semanticDiagnosticsSync")
+        assertNoDiagnostics(response, consumerFile)
 
         return duration
     } finally {

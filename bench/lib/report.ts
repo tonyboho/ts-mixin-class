@@ -5,16 +5,21 @@ import path from "node:path"
 //
 // A scenario produces a BenchReport: a titled table whose rows each carry the
 // raw duration samples for one measured case (plus an optional per-step
-// breakdown shown in the full table). The orchestrator renders the reports and,
-// when a saved baseline is supplied, appends a delta column comparing each row's
-// median against the baseline -- the "measure, change, measure, compare" loop.
+// breakdown shown in the full table, the measured process's peak memory, or the
+// failure that ended the row). The orchestrator renders the reports and, when a
+// saved baseline is supplied, appends delta columns comparing each row's medians
+// against the baseline -- the "measure, change, measure, compare" loop.
 
 export type TableMode = "compact" | "full"
 
 export type BenchRow = {
-    name       : string,
-    samples    : number[],
-    breakdown? : Record<string, number>
+    name        : string,
+    samples     : number[],
+    breakdown?  : Record<string, number>,
+    // Peak resident set size per sample, in kilobytes.
+    peakMemory? : number[],
+    // Why the row stopped; its samples are then incomplete and not reported.
+    failure?    : string
 }
 
 export type BenchReport = {
@@ -23,9 +28,11 @@ export type BenchReport = {
     rows  : BenchRow[]
 }
 
+export type BaselineRow = { median: number, mean: number, peakMemory?: number } | { failure: string }
+
 export type Baseline = {
     savedAt : string,
-    reports : Record<string, Record<string, { median: number, mean: number }>>
+    reports : Record<string, Record<string, BaselineRow>>
 }
 
 type DurationStats = {
@@ -35,8 +42,10 @@ type DurationStats = {
     min    : number
 }
 
-const NAME_WIDTH   = 52
-const COLUMN_WIDTH = 9
+const NAME_WIDTH          = 52
+const COLUMN_WIDTH        = 9
+const FAILURE_LINES       = 3
+const FAILURE_LINE_LENGTH = 160
 
 export function renderReports(
     reports: BenchReport[],
@@ -54,16 +63,30 @@ export function renderReports(
     return lines
 }
 
+export function failedRows(reports: BenchReport[]): BenchRow[] {
+    return reports.flatMap((report) => report.rows.filter((row) => row.failure !== undefined))
+}
+
 export function buildBaseline(reports: BenchReport[]): Baseline {
     const baseline: Baseline = { savedAt: new Date().toISOString(), reports: {} }
 
     for (const report of reports) {
-        const rows: Record<string, { median: number, mean: number }> = {}
+        const rows: Record<string, BaselineRow> = {}
 
         for (const row of report.rows) {
+            if (row.failure !== undefined) {
+                rows[row.name] = { failure: firstLine(row.failure) }
+
+                continue
+            }
+
             const stats = durationStats(row.samples)
 
-            rows[row.name] = { mean: stats.mean, median: stats.median }
+            rows[row.name] = {
+                mean   : stats.mean,
+                median : stats.median,
+                ...(row.peakMemory === undefined ? {} : { peakMemory: durationStats(row.peakMemory).median })
+            }
         }
 
         baseline.reports[report.id] = rows
@@ -82,52 +105,108 @@ export async function loadBaseline(file: string): Promise<Baseline> {
 }
 
 function renderReport(report: BenchReport, table: TableMode, baseline: Baseline | undefined): string[] {
-    const baselineRows  = baseline?.reports[report.id]
-    const breakdownKeys = table === "full" ? collectBreakdownKeys(report) : []
-    const lines         = [ renderHeader(table, breakdownKeys, baselineRows !== undefined) ]
+    const baselineRows        = baseline?.reports[report.id]
+    const layout: TableLayout = {
+        table,
+        breakdownKeys : table === "full" ? collectBreakdownKeys(report) : [],
+        nameWidth     : Math.max(NAME_WIDTH, ...report.rows.map((row) => row.name.length)),
+        withMemory    : report.rows.some((row) => row.peakMemory !== undefined),
+        withDelta     : baselineRows !== undefined
+    }
+    const lines               = [ renderHeader(layout) ]
 
     for (const row of report.rows) {
-        lines.push(renderRow(row, table, breakdownKeys, baselineRows?.[row.name]?.median))
+        lines.push(renderRow(row, layout, baselineRows?.[row.name]))
+
+        if (row.failure !== undefined) {
+            lines.push(...failureLines(row.failure).map((line) => `    ${line}`))
+        }
     }
 
     return lines
 }
 
-function renderHeader(table: TableMode, breakdownKeys: string[], withDelta: boolean): string {
-    const columns = table === "compact"
-        ? [ "median" ]
-        : [ "min", "median", "mean", "max", ...breakdownKeys, "samples" ]
+type TableLayout = {
+    table         : TableMode,
+    breakdownKeys : string[],
+    nameWidth     : number,
+    withMemory    : boolean,
+    withDelta     : boolean
+}
+
+function renderHeader(layout: TableLayout): string {
+    const columns = [
+        ...(layout.table === "compact" ? [ "median" ] : [ "min", "median", "mean", "max" ]),
+        ...(layout.withMemory ? [ "peak mem" ] : []),
+        ...(layout.table === "compact" ? [] : [ ...layout.breakdownKeys, "samples" ]),
+        ...(layout.withDelta ? [ "Δ base" ] : []),
+        ...(layout.withDelta && layout.withMemory ? [ "Δ mem" ] : [])
+    ]
 
     return [
-        "name".padEnd(NAME_WIDTH),
-        ...columns.map((column) => column.padStart(COLUMN_WIDTH)),
-        ...(withDelta ? [ "Δ base".padStart(COLUMN_WIDTH) ] : [])
+        "name".padEnd(layout.nameWidth),
+        ...columns.map((column) => column.padStart(COLUMN_WIDTH))
     ].join(" ")
 }
 
-function renderRow(
-    row: BenchRow,
-    table: TableMode,
-    breakdownKeys: string[],
-    baselineMedian: number | undefined
-): string {
-    const stats = durationStats(row.samples)
-    const cells = table === "compact"
-        ? [ formatMs(stats.median) ]
-        : [
-            formatMs(stats.min),
-            formatMs(stats.median),
-            formatMs(stats.mean),
-            formatMs(stats.max),
-            ...breakdownKeys.map((key) => row.breakdown?.[key] === undefined ? "-" : formatMs(row.breakdown[key]!)),
-            String(row.samples.length)
-        ]
+function renderRow(row: BenchRow, layout: TableLayout, baselineRow: BaselineRow | undefined): string {
+    const failed     = row.failure !== undefined
+    const stats      = failed || row.samples.length === 0 ? undefined : durationStats(row.samples)
+    const memory     = failed || row.peakMemory === undefined ? undefined : durationStats(row.peakMemory).median
+    const timeCells  = layout.table === "compact"
+        ? [ stats === undefined ? "FAILED" : formatMs(stats.median) ]
+        : stats === undefined
+            ? [ "FAILED", "-", "-", "-" ]
+            : [ formatMs(stats.min), formatMs(stats.median), formatMs(stats.mean), formatMs(stats.max) ]
+    const baseTime   = baselineRow === undefined || "failure" in baselineRow ? undefined : baselineRow.median
+    const baseMemory = baselineRow === undefined || "failure" in baselineRow ? undefined : baselineRow.peakMemory
+    const baseFailed = baselineRow !== undefined && "failure" in baselineRow
+    const cells      = [
+        ...timeCells,
+        ...(layout.withMemory ? [ memory === undefined ? "-" : formatMemory(memory) ] : []),
+        ...(layout.table === "compact"
+            ? []
+            : [
+                ...layout.breakdownKeys.map((key) => {
+                    return stats === undefined || row.breakdown?.[key] === undefined ? "-" : formatMs(row.breakdown[key]!)
+                }),
+                String(row.samples.length)
+            ]),
+        ...(layout.withDelta ? [ deltaCell(stats?.median, baseTime, baseFailed) ] : []),
+        ...(layout.withDelta && layout.withMemory ? [ deltaCell(memory, baseMemory, baseFailed) ] : [])
+    ]
 
     return [
-        row.name.padEnd(NAME_WIDTH),
-        ...cells.map((cell) => cell.padStart(COLUMN_WIDTH)),
-        ...(baselineMedian === undefined ? [] : [ formatDelta(stats.median, baselineMedian).padStart(COLUMN_WIDTH) ])
+        row.name.padEnd(layout.nameWidth),
+        ...cells.map((cell) => cell.padStart(COLUMN_WIDTH))
     ].join(" ")
+}
+
+function deltaCell(current: number | undefined, base: number | undefined, baseFailed: boolean): string {
+    if (current === undefined) {
+        return "-"
+    }
+
+    if (baseFailed) {
+        return "was FAIL"
+    }
+
+    return base === undefined ? "" : formatDelta(current, base)
+}
+
+function failureLines(failure: string): string[] {
+    const lines = failure.split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "")
+        .map((line) => line.length <= FAILURE_LINE_LENGTH ? line : `${line.slice(0, FAILURE_LINE_LENGTH - 1)}…`)
+
+    return lines.length <= FAILURE_LINES
+        ? lines
+        : [ ...lines.slice(0, FAILURE_LINES), `(${lines.length - FAILURE_LINES} more lines)` ]
+}
+
+function firstLine(text: string): string {
+    return text.split("\n").find((line) => line.trim() !== "")?.trim() ?? ""
 }
 
 function collectBreakdownKeys(report: BenchReport): string[] {
@@ -165,6 +244,10 @@ export function mean(values: readonly number[]): number {
 
 function formatMs(value: number): string {
     return `${value.toFixed(value < 10 ? 3 : 1)}ms`
+}
+
+function formatMemory(kilobytes: number): string {
+    return `${Math.round(kilobytes / 1024)}MB`
 }
 
 function formatDelta(current: number, base: number): string {

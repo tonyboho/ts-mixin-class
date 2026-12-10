@@ -129,3 +129,22 @@ export function assertSuccessfulTsServerResponse(response: TsServerResponse, com
         throw new Error(response.message ?? `tsserver ${command} failed`)
     }
 }
+
+// The generated fixtures are valid code: a diagnostic on one is a regression (such as
+// TS2321 on a deep graph), not a result to time.
+export function assertNoDiagnostics(response: TsServerResponse, fileName: string): void {
+    const diagnostics = Array.isArray(response.body)
+        ? response.body as { code?: number, start?: { line: number, offset: number }, text?: string }[]
+        : []
+
+    if (diagnostics.length > 0) {
+        throw new Error([
+            `tsserver reported ${diagnostics.length} diagnostic(s) on valid code`,
+            ...diagnostics.map((diagnostic) => {
+                const start = diagnostic.start === undefined ? "" : `(${diagnostic.start.line},${diagnostic.start.offset})`
+
+                return `${path.basename(fileName)}${start}: error TS${diagnostic.code}: ${diagnostic.text}`
+            })
+        ].join("\n"))
+    }
+}

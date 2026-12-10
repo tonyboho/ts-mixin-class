@@ -8,14 +8,19 @@ pnpm --silent run bench
 
 It builds the package, runs every scenario with the pinned default config, prints
 a full statistics table per scenario, and writes the same output to
-`bench/results/report.txt` (gitignored). A run takes ~20s. Use `--silent` to drop
+`bench/results/report.txt` (gitignored). A run takes about five minutes. Use `--silent` to drop
 pnpm's command echo.
 
 This is the canonical run: the defaults are fixed (3 samples + 1 warmup; transform
-sizes `25/80/80/160`; fixture sizes `10,30`; `implicit` properties; `plain`
-construction; dependency window `8`, seed `19871`), so two runs are comparable
-without passing any flags. The environment variables below only matter when you
-deliberately want a different shape; the everyday loop needs none of them.
+sizes `25/80/80/160`; fixture sizes `10,30` — `10,30,80` for tsserver — plus the
+compile rows below; `implicit` properties; `plain` construction; dependency window
+`8`, seed `19871`), so two runs are comparable without passing any flags. The
+environment variables below only matter when you deliberately want a different
+shape; the everyday loop needs none of them.
+
+A row that fails — a checker error on the (valid) generated project, running out of
+memory, a timeout — is marked `FAILED` with the first lines of the error under it,
+the other rows still run, and the whole run exits with code 1.
 
 ## Scenarios
 
@@ -24,15 +29,31 @@ Each scenario maps to one way the transformer is actually used:
 | Scenario | Command | What it measures | Transformer path |
 | --- | --- | --- | --- |
 | `transform` | `pnpm run bench:transform` | the per-file transform pipeline, no compiler around it | source-view + emit |
-| `compile` | `pnpm run bench:compile` | one clean `tsc -p` over a generated project | emit, cross-file |
+| `compile` | `pnpm run bench:compile` | one clean `tsc -p` over a generated project, and its peak memory | emit and source view (`--noEmit`), cross-file |
 | `tsserver` | `pnpm run bench:tsserver` | one `semanticDiagnosticsSync` request in a real tsserver | source-view |
 | `edit` | `pnpm run bench:edit` | edit a mixin + re-request consumer diagnostics (hottest IDE path) | source-view, incremental |
 
 `pnpm run bench` runs all four. `node dist/bench/index.js <scenario>` runs one.
 
-`compile` also runs a `base-chain` variant of the corpus (every mixin extends a class
-from one deep `extends` chain) — the only rows that exercise the required-base
-resolver; the plain corpus has no `extends` at all. Default: one row at size 30.
+`compile` measures every row in both planes: the build (`tsc -p`) and the program the
+editor checks (`tsc -p --noEmit`, row suffix `-source-view`). The transformer builds
+a different tree for each, so one plane says nothing about the other. Besides the
+plain corpus it runs three variants:
+
+- `base-chain` — every mixin extends a class from one deep `extends` chain; the only
+  rows that exercise the required-base resolver (the plain corpus has no `extends`
+  at all). Default: size 30.
+- `statics` — every mixin declares its own `static`, and the consumer reads them.
+  Without statics the inherited static types are empty and the checker accepts them
+  without comparing, so the plain corpus cannot show a regression there. Default:
+  size 40.
+- `diamond` — every mixin applies the two before it, with statics: the number of
+  paths to the root grows like Fibonacci with depth, which exposes any per-path work
+  in the checker. Default: depth 30.
+
+Both shapes once broke without the plain rows noticing: from 40 mixins the source
+view ran out of memory (TypeScript issue #63560, now worked around by the plugin),
+and inherited statics produced TS2321 on deep diamonds.
 
 The `transform` scenario is in-process and fast (no `tsc`/`tsserver` fork), so it
 is the right place to judge a transformer change before writing it. The other
@@ -70,7 +91,20 @@ pnpm --silent run bench -- --baseline base
 
 Baselines are JSON snapshots in `bench/results/` (gitignored). `--save`/
 `--baseline` take a name with or without the `.json` suffix. The Δ column
-compares each row's median against the baseline's.
+compares each row's median against the baseline's, and `Δ mem` its peak memory.
+A row that failed in the baseline shows `was FAIL`.
+
+To compare against a release, build it in a separate worktree and point the bench
+at it with `TS_MIXIN_BENCH_PACKAGE_ROOT`: the current scenarios then measure that
+package with its own TypeScript. The `transform` scenario runs this checkout's
+transformer in-process, so it is skipped.
+
+```bash
+git worktree add --detach ../ts-mixin-class-0.0.19 ts-mixin-class@0.0.19
+(cd ../ts-mixin-class-0.0.19 && pnpm install --frozen-lockfile && pnpm run build)
+TS_MIXIN_BENCH_PACKAGE_ROOT=../ts-mixin-class-0.0.19 pnpm --silent run bench -- --save v0.0.19
+pnpm --silent run bench -- --baseline v0.0.19
+```
 
 ## Output detail
 
@@ -102,9 +136,15 @@ each measured sample; raising it steadies the per-pass timing.
 
 ```bash
 TS_MIXIN_BENCH_SIZES=10,30              # default size list for all three groups
-TS_MIXIN_BENCH_TSSERVER_SIZES=10,30     # override for tsserver
+TS_MIXIN_BENCH_TSSERVER_SIZES=10,30,80  # override for tsserver
 TS_MIXIN_BENCH_EDIT_SIZES=10,30         # override for edit
 TS_MIXIN_BENCH_REQUIRED_BASE_SIZES=30   # override for the compile base-chain rows
+TS_MIXIN_BENCH_STATICS_SIZES=40         # override for the compile statics rows
+TS_MIXIN_BENCH_DIAMOND_DEPTHS=30        # compile diamond rows (not taken from TS_MIXIN_BENCH_SIZES)
+TS_MIXIN_BENCH_STATIC_COUNT=1           # own statics per mixin in the statics and diamond rows
+TS_MIXIN_BENCH_COMPILE_PLANES=emit,source-view
+TS_MIXIN_BENCH_COMPILE_TIMEOUT_MS=120000  # per tsc run; the row fails after it
+TS_MIXIN_BENCH_PACKAGE_ROOT=<path>      # measure another built checkout (see above)
 TS_MIXIN_BENCH_PRETRANSFORM=1           # adds compile rows over the PRE-TRANSFORMED fixture
 TS_MIXIN_BENCH_PROPERTY_COUNT=1
 TS_MIXIN_BENCH_PROPERTY_VISIBILITY=implicit|public
@@ -114,6 +154,8 @@ TS_MIXIN_BENCH_DEP_MAX=3
 TS_MIXIN_BENCH_DEP_WINDOW=8
 TS_MIXIN_BENCH_EDIT_COUNT=8             # edits per edit-scenario sample
 ```
+
+An empty size list (`TS_MIXIN_BENCH_STATICS_SIZES=`) turns those rows off.
 
 `public` generates explicit `public` fields; `implicit` (default) generates the
 same fields without an accessibility modifier. `base` construction makes

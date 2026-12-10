@@ -12,6 +12,8 @@ import type { TableMode } from "./report.js"
 
 export type PassMode = "both" | "emit" | "source-view"
 
+export type CompilePlane = "emit" | "source-view"
+
 export type BenchConfig = {
     iterations              : number,
     warmups                 : number,
@@ -22,7 +24,13 @@ export type BenchConfig = {
     editCount               : number,
     transformPassIterations : number,
     passMode                : PassMode,
-    graphOptions            : PreviousWindowGraphOptions
+    graphOptions            : PreviousWindowGraphOptions,
+    compilePlanes           : CompilePlane[],
+    // Own statics per mixin in the compile scenario's statics and diamond rows.
+    staticCount             : number,
+    // Per `tsc` run, in milliseconds. A shape that regressed into an exponential
+    // fails its row after this instead of stalling the whole run.
+    compileTimeout          : number
 }
 
 export function readBenchConfig(): BenchConfig {
@@ -43,7 +51,10 @@ export function readBenchConfig(): BenchConfig {
             maxDependencyCount : integerEnv("TS_MIXIN_BENCH_DEP_MAX", defaults.maxDependencyCount),
             minDependencyCount : integerEnv("TS_MIXIN_BENCH_DEP_MIN", defaults.minDependencyCount),
             seed               : integerEnv("TS_MIXIN_BENCH_SEED", defaults.seed)
-        }
+        },
+        compilePlanes  : compilePlanes(),
+        staticCount    : Math.max(1, integerEnv("TS_MIXIN_BENCH_STATIC_COUNT", 1)),
+        compileTimeout : integerEnv("TS_MIXIN_BENCH_COMPILE_TIMEOUT_MS", 120_000)
     }
 }
 
@@ -59,12 +70,36 @@ export function integerEnv(name: string, fallback: number): number {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
 }
 
+// A size list from the scenario's own variable, else from TS_MIXIN_BENCH_SIZES. An
+// empty value turns the rows off.
 export function scenarioSizes(specificEnvName: string): number[] | undefined {
-    const sizes = process.env[specificEnvName] ?? process.env.TS_MIXIN_BENCH_SIZES
+    return parseSizes(process.env[specificEnvName] ?? process.env.TS_MIXIN_BENCH_SIZES)
+}
 
+// A size list from this variable only.
+export function explicitSizes(envName: string): number[] | undefined {
+    return parseSizes(process.env[envName])
+}
+
+function parseSizes(sizes: string | undefined): number[] | undefined {
     return sizes?.split(",")
         .map((size) => Number.parseInt(size.trim(), 10))
         .filter((size) => Number.isFinite(size) && size > 0)
+}
+
+function compilePlanes(): CompilePlane[] {
+    const value  = process.env.TS_MIXIN_BENCH_COMPILE_PLANES ?? "emit,source-view"
+    const planes = value.split(",").map((plane) => plane.trim()).filter((plane) => plane !== "")
+
+    for (const plane of planes) {
+        if (plane !== "emit" && plane !== "source-view") {
+            throw new Error(
+                `Unknown TS_MIXIN_BENCH_COMPILE_PLANES entry ${JSON.stringify(plane)}. Use emit and/or source-view.`
+            )
+        }
+    }
+
+    return planes as CompilePlane[]
 }
 
 function tableMode(): TableMode {

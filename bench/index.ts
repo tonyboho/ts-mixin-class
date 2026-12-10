@@ -1,9 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { readBenchConfig, type BenchConfig } from "./lib/env.js"
-import { resultsRoot } from "./lib/paths.js"
+import { measuresOtherCheckout, packageRoot, resultsRoot } from "./lib/paths.js"
 import {
     buildBaseline,
+    failedRows,
     loadBaseline,
     renderReports,
     saveBaseline,
@@ -26,6 +27,8 @@ import { runTsServerEdit } from "./scenarios/tsserver-edit.js"
 //
 // The compare loop: `--save base` before a change, `--baseline base` after it.
 // Every run also writes its rendered output to bench/results/report.txt.
+// A row that fails (a checker error on the valid fixture, out of memory, a timeout)
+// is reported in its table and makes the run exit with code 1.
 
 // `config-shape` is investigative (it compares hypothetical config-type SHAPES with plain tsc, not
 // the transform), so it runs only when named explicitly — never as part of `all`.
@@ -53,12 +56,26 @@ if (cli.save !== undefined) {
     emit(`Saved baseline to ${path.relative(process.cwd(), file)}`)
 }
 
+const failures = failedRows(reports)
+
+if (failures.length > 0) {
+    emit("")
+    emit(`${failures.length} row(s) failed: ${failures.map((row) => row.name).join(", ")}`)
+    process.exitCode = 1
+}
+
 await writeReport()
 
 async function runScenarios(scenario: Scenario, config: BenchConfig): Promise<BenchReport[]> {
     const reports: BenchReport[] = []
 
-    if (scenario === "all" || scenario === "transform") {
+    // The transform scenario runs this checkout's transformer in-process, so it
+    // cannot measure another one.
+    if (scenario === "transform" && measuresOtherCheckout) {
+        throw new Error("The transform scenario measures this checkout only; unset TS_MIXIN_BENCH_PACKAGE_ROOT.")
+    }
+
+    if ((scenario === "all" && !measuresOtherCheckout) || scenario === "transform") {
         reports.push(runTransformPass(config))
     }
 
@@ -90,8 +107,16 @@ function printHeader(config: BenchConfig, scenario: Scenario): void {
         `table=${config.table}`
     ].join(" "))
 
+    if (measuresOtherCheckout) {
+        emit(`package=${packageRoot} (TS_MIXIN_BENCH_PACKAGE_ROOT; the transform scenario is skipped)`)
+    }
+
     if (scenario === "all" || scenario === "transform") {
         emit(`transform-pass: innerIterations=${config.transformPassIterations} pass=${config.passMode}`)
+    }
+
+    if (scenario === "all" || scenario === "compile") {
+        emit(`compile: planes=${config.compilePlanes.join(",")} timeout=${config.compileTimeout / 1000}s`)
     }
 
     if (scenario !== "transform") {
@@ -102,7 +127,8 @@ function printHeader(config: BenchConfig, scenario: Scenario): void {
             `properties=${config.propertyCount}`,
             `deps=${config.graphOptions.minDependencyCount}-${config.graphOptions.maxDependencyCount}`,
             `window=${config.graphOptions.dependencyWindow}`,
-            `seed=${config.graphOptions.seed}`
+            `seed=${config.graphOptions.seed}`,
+            `statics=${config.staticCount}`
         ].join(" "))
     }
 }

@@ -28,7 +28,11 @@ export type BenchmarkScenario = {
     // dependency's required base is an ancestor of the dependent's own base and the
     // graph stays valid). This is the required-base resolver's heavy path: one
     // constraint per mixin in the closure, compared pairwise along the chain.
-    baseChainDepth?    : number
+    baseChainDepth?    : number,
+    // Own `static` fields per mixin. The inherited statics are what each mixin's
+    // `["constructor"]` member and the consumers' static side are made of; without
+    // them those types are empty and the checker accepts them without comparing.
+    staticCount?       : number
 }
 
 export type BenchmarkFixture = {
@@ -103,13 +107,15 @@ export function defaultCompileScenarios(
     })
 }
 
+// 80 is above the size where the source view first ran out of memory (40, TypeScript
+// issue #63560): the smaller rows alone never showed it.
 export function defaultTsServerScenarios(
     propertyCount = 1,
     graphOptions = defaultPreviousWindowGraphOptions(),
     propertyVisibility: BenchmarkPropertyVisibility = "implicit",
     construction: BenchmarkConstructionMode = "plain"
 ): BenchmarkScenario[] {
-    return [ 10, 30 ].map((size) => {
+    return [ 10, 30, 80 ].map((size) => {
         return previousWindowPropertiesScenario(size, propertyCount, graphOptions, propertyVisibility, construction)
     })
 }
@@ -169,6 +175,44 @@ export function requiredBaseChainScenario(
         ...base,
         name           : `${base.name}-base-chain-${depth}`,
         baseChainDepth : depth
+    }
+}
+
+// The same corpus with `staticCount` own statics per mixin.
+export function withStatics(scenario: BenchmarkScenario, staticCount: number): BenchmarkScenario {
+    return {
+        ...scenario,
+        name : `${scenario.name}-${staticCount}-statics`,
+        staticCount
+    }
+}
+
+// Every mixin applies the two before it: a graph of diamonds as deep as it is
+// large. The number of paths from a mixin to the root grows like Fibonacci with
+// its depth, which is what exposes per-path work in the checker.
+export function diamondScenario(
+    depth: number,
+    propertyCount: number,
+    propertyVisibility: BenchmarkPropertyVisibility = "implicit",
+    construction: BenchmarkConstructionMode = "plain"
+): BenchmarkScenario {
+    const graphOptions = {
+        ...defaultPreviousWindowGraphOptions(),
+        dependencyWindow   : 2,
+        maxDependencyCount : 2,
+        minDependencyCount : 2
+    }
+    const scenario     = previousWindowPropertiesScenario(depth, propertyCount, graphOptions, propertyVisibility, construction)
+
+    return {
+        ...scenario,
+        name : [
+            "diamond",
+            depth,
+            `${propertyVisibility}-properties`,
+            `${propertyCount}-props`,
+            construction === "plain" ? undefined : `${construction}-construction`
+        ].filter((part) => part !== undefined).join("-")
     }
 }
 
@@ -280,6 +324,9 @@ function mixinSource(scenario: BenchmarkScenario, index: number): string {
         ? ""
         : ` implements ${dependencyIndexes.map((dependencyIndex) => mixinClassName(dependencyIndex)).join(", ")}`
     const visibility        = scenario.propertyVisibility === "public" ? "public " : ""
+    const statics           = Array.from({ length: scenario.staticCount ?? 0 }, (_, staticIndex) => {
+        return `    static ${staticName(index, staticIndex)}: number = ${index * 1000 + staticIndex}`
+    })
     const properties        = Array.from({ length: scenario.propertyCount }, (_, propertyIndex) => {
         return `    ${visibility}value${index}_${propertyIndex}: number = ${index * 1000 + propertyIndex}`
     })
@@ -288,7 +335,7 @@ function mixinSource(scenario: BenchmarkScenario, index: number): string {
 
 @mixin()
 export class ${mixinClassName(index)}${extendsClause}${implementsClause} {
-${properties.join("\n")}
+${[ ...statics, ...properties ].join("\n")}
 }
 `
 }
@@ -343,10 +390,19 @@ function consumerSource(scenario: BenchmarkScenario): string {
     ]
     const implementsClause = leafIndexes.map((index) => mixinClassName(index)).join(", ")
     const extendsClause    = scenario.construction === "base" ? ` extends ${constructionBase.name}` : ""
-    const checks           = leafIndexes.flatMap((index) => {
-        return Array.from({ length: scenario.propertyCount }, (_, propertyIndex) => {
-            return `consumer.value${index}_${propertyIndex}`
-        })
+    // Statics are read from the consumer class only. Reading them through the
+    // instance (`consumer.constructor.x`) needs the typed `constructor` of later
+    // releases and would fail the rows on older ones; the inherited statics are
+    // compared anyway, wherever two mixin instance types are.
+    const checks = leafIndexes.flatMap((index) => {
+        return [
+            ...Array.from({ length: scenario.propertyCount }, (_, propertyIndex) => {
+                return `consumer.value${index}_${propertyIndex}`
+            }),
+            ...Array.from({ length: scenario.staticCount ?? 0 }, (_, staticIndex) => {
+                return `Consumer.${staticName(index, staticIndex)}`
+            })
+        ]
     })
     // Construction classes ban direct `new` (the generated brand parameter), so the
     // construction corpus instantiates through the generated static `.new` instead.
@@ -409,6 +465,10 @@ function consumerLeafIndexes(size: number, count: number): number[] {
 
 function mixinClassName(index: number): string {
     return `Mixin${index}`
+}
+
+function staticName(mixinIndex: number, staticIndex: number): string {
+    return `shared${mixinIndex}_${staticIndex}`
 }
 
 function baseClassName(index: number): string {

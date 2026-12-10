@@ -272,7 +272,10 @@ the `bench:compile` corpus (window 8, 1–3 deps), present since ≤0.0.10: sour
 memory from 40 mixins — the dependency bags of the `$base` cast
 (`Omit<ClassStatics<typeof Dep>, "mix">`) keep the symbol-keyed `RuntimeMixinClass` markers,
 which every layer re-intersects; with one user static per mixin BOTH planes blow up (40
-mixins: emit 35 s / 3.3 GB). The default tsserver bench sizes (10, 30) never showed it.
+mixins: emit 35 s / 3.3 GB). The default tsserver bench sizes (10, 30) never showed it, and
+`bench:compile` measured the emit plane only, without statics. *(Superseded, kept for
+context: the bench now runs every compile row in both planes with peak memory, adds the
+statics and diamond rows, and tsserver at 80; a failing row fails the run.)*
 
 Upstream fixed it only in the Go compiler (PR #63908, TypeScript 7.1); the 6.0 line will not
 get it and ts-patch cannot load 7.x. So the plugin patches the TypeScript instance it runs in
@@ -1391,7 +1394,8 @@ was EXPONENTIAL from tiny graphs (0.0.19: 4.5 s at depth 12, 42 s at depth 16; n
 `typeof Self` (the cf48c9d form) also avoids the descent, but brings back the inference cycle
 above. `Dep["constructor"]` was tried and hung.* The factory `base` parameter keeps the `Omit`
 form: it is never the subject of an instance comparison. Guards: the deep-diamond test in
-`mixin-instance-constructor.t.ts`, `isolated-declarations.t.ts`.
+`mixin-instance-constructor.t.ts`, `isolated-declarations.t.ts`; cost: the `bench:compile`
+statics and diamond rows.
 A static annotation that names the class through `typeof this` (legal in a class body) has no
 meaning in that type literal (TS2683 in both planes, off-screen in source view):
 `staticAnnotationCloner` resolves `typeof this.<own annotated static>` to the static's own

@@ -11,9 +11,15 @@ import {
 } from "../fixtures/generator.js"
 import type { BenchConfig } from "../lib/env.js"
 import { scenarioSizes } from "../lib/env.js"
+import { measureRow } from "../lib/measure.js"
 import { generatedRoot, packageRoot, tsserverFile } from "../lib/paths.js"
 import type { BenchReport, BenchRow } from "../lib/report.js"
-import { assertSuccessfulTsServerResponse, createTsServerSession, openFile } from "../lib/tsserver-session.js"
+import {
+    assertNoDiagnostics,
+    assertSuccessfulTsServerResponse,
+    createTsServerSession,
+    openFile
+} from "../lib/tsserver-session.js"
 
 // Hottest IDE latency path: edit a mixin property initializer, then request the
 // consumer's semantic diagnostics, repeated across a window of open mixin files.
@@ -28,17 +34,9 @@ export async function runTsServerEdit(config: BenchConfig): Promise<BenchReport>
             scenario
         })
 
-        for (let index = 0; index < config.warmups; index++) {
-            await runEditProcessingRequests(fixture, config.editCount)
-        }
-
-        const samples: number[] = []
-
-        for (let index = 0; index < config.iterations; index++) {
-            samples.push(...await runEditProcessingRequests(fixture, config.editCount))
-        }
-
-        rows.push({ name: scenarioDirectoryName(scenario), samples })
+        rows.push(await measureRow(scenarioDirectoryName(scenario), config, async () => {
+            return (await runEditProcessingRequests(fixture, config.editCount)).map((duration) => ({ duration }))
+        }))
     }
 
     return { id: "tsserver-edit", title: "Tsserver edit processing", rows }
@@ -77,10 +75,10 @@ async function runEditProcessingRequests(fixture: BenchmarkFixture, requestedEdi
             await openFile(session, fileName, text)
         }
 
-        assertSuccessfulTsServerResponse(
-            await session.sendRequest("semanticDiagnosticsSync", { file: fixture.consumerFile }),
-            "semanticDiagnosticsSync"
-        )
+        const initial = await session.sendRequest("semanticDiagnosticsSync", { file: fixture.consumerFile })
+
+        assertSuccessfulTsServerResponse(initial, "semanticDiagnosticsSync")
+        assertNoDiagnostics(initial, fixture.consumerFile)
 
         const durations: number[] = []
 

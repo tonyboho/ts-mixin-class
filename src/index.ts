@@ -8,6 +8,7 @@ import { hasRuntimeModuleForDeclaration } from "./registry-declaration-file.js"
 import { buildRequiredBaseContext } from "./required-base-plan.js"
 import { createConstructorIndex } from "./mixin-instance-constructor.js"
 import { effectiveUseDefineForClassFields, resolveTransformOptions } from "./transform-options.js"
+import { installTypeScriptCheckerPatches } from "./typescript-checker-patches.js"
 
 export * from "./base.js"
 export * from "./runtime.js"
@@ -34,6 +35,10 @@ export default function transformProgram(
     config: MixinClassTransformerConfig,
     { ts: tsInstance }: ProgramTransformerExtras
 ): ts.Program {
+    // Before any checker of this program (or the original one) exists: a checker captures the
+    // symbol constructor when it is created.
+    installTypeScriptCheckerPatches(tsInstance)
+
     const compilerOptions           = program.getCompilerOptions()
     const compilerHost              = host ?? tsInstance.createCompilerHost(compilerOptions)
     const options                   = resolveTransformOptions(

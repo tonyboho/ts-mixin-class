@@ -239,6 +239,11 @@ Unrelated bases, sibling subclasses, and different instantiations such as `Base<
   naive-full-list-heritage shapes (unbounded statics intersections, uncached base walks)
   that our C3-reduced heritage already avoids — the emitted statics intersections are
   capped at base + direct deps, so the duplicate-declaration accumulation never grows.
+  **Superseded (kept for context):** "never grows" held for THIS corpus only (emit plane,
+  no user statics). Capping each bag at the direct deps does not cap the accumulation —
+  every `typeof Dep` already carries its own merged statics through the mapped `Omit` —
+  and source view (markers) and user statics both hit #63560 exponentially; see
+  "TypeScript checker workaround (#63560)" below.
   The eager `addInheritedMembers` member-table cost is a THIRD, independent phenomenon:
   landing either upstream issue would not change these curves. A standalone, package-free
   repro ready for an upstream report lives at `pnpm bench:ts-repro-members`
@@ -255,6 +260,49 @@ Unrelated bases, sibling subclasses, and different instantiations such as `Base<
   resolver's pairwise nominal comparisons walking base chains — the 320-corpus CPU profile
   above refuted that attribution (6ms of a 3.2s delta); the bench numbers were correct, the
   blamed subsystem was not.
+
+## TypeScript checker workaround (#63560)
+
+The checker builds a synthetic union/intersection property by CONCATENATING its
+constituents' `declarations` without removing duplicates (`createUnionOrIntersectionProperty`
+→ `addRange`; https://github.com/microsoft/TypeScript/issues/63560), and mapped types carry
+those arrays over. Generated statics intersections meet a declaration once per PATH through
+the mixin graph, so diamond-shaped graphs grow the arrays exponentially. Measured 2026-12 on
+the `bench:compile` corpus (window 8, 1–3 deps), present since ≤0.0.10: source view ran out of
+memory from 40 mixins — the dependency bags of the `$base` cast
+(`Omit<ClassStatics<typeof Dep>, "mix">`) keep the symbol-keyed `RuntimeMixinClass` markers,
+which every layer re-intersects; with one user static per mixin BOTH planes blow up (40
+mixins: emit 35 s / 3.3 GB). The default tsserver bench sizes (10, 30) never showed it.
+
+Upstream fixed it only in the Go compiler (PR #63908, TypeScript 7.1); the 6.0 line will not
+get it and ts-patch cannot load 7.x. So the plugin patches the TypeScript instance it runs in
+(`src/typescript-checker-patches.ts`, installed at the top of `transformProgram`):
+`addObjectAllocatorPatcher` swaps the symbol constructor so TRANSIENT symbols (every synthetic
+property is one) deduplicate `declarations` on assignment. Load-bearing details:
+
+- **Install before any checker exists.** A checker captures the symbol constructor when it is
+  created; `transformProgram` installs before touching the original program's checker.
+- **The patcher re-runs after every `setObjectAllocator`.** tsserver installs the services
+  allocator at module load; the subclass keeps the services `SymbolObject` methods.
+- **Transient symbols only.** Binder symbols never hold duplicates and their `declarations`
+  reads are the hottest — they stay plain data properties. The base constructor's own
+  `this.declarations = undefined` already goes through the transient accessor, so no
+  instance gets a data property that would bypass the dedup.
+- **Redirect in a DERIVED constructor** (`new.target` guard). A plain factory function called
+  with `new` allocates a throwaway `this` per symbol: +15–25% check time on the 160-mixin
+  source-view corpus. The subclass form is within noise of the upstream fix.
+- **Uniqueness is cached by array AND length** — the checker appends in place (late-bound
+  members, `mergeSymbol`).
+- Process-wide for that TS instance (other tsserver projects included) — acceptable, it is
+  the upstream semantics. `TS_MIXIN_DISABLE_TYPESCRIPT_PATCHES=1` opts out (A/B measurement).
+
+Effect: source view at 40/80/160 mixins OOM → ~3 / 3 / 5 s, the 160 base-chain corpus OOM →
+~9 s, tsserver diagnostics @30 242 → 142 ms, @80 timeout → 215 ms, emit with 40 user statics
+35 s → 7 s. #63555 (`hasBaseType` memoization) was measured too: no effect on these shapes (the
+transitive-heritage workaround already avoids its trigger), and it is not patchable from a
+plugin anyway — a pure traversal with no data hook. Guard: `typescript-checker-patches.t.ts`
+(a depth-32 Fibonacci diamond in source view: patched < 400 MB; unpatched > 800 MB — when
+that second assertion fails, the pinned TypeScript has the fix and the module can go).
 
 ## Source-view invariants
 

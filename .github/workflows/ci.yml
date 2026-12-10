@@ -34,3 +34,13 @@ jobs:
 
       - name: Test
         run: pnpm run test
+
+      # One sample per row: the timings are informative only, but a row that fails
+      # (a checker error on the valid generated projects, out of memory, a timeout)
+      # fails the build. `pnpm run test` has already built `dist`.
+      - name: Benchmark smoke run
+        run: node dist/bench/index.js
+        env:
+          TS_MIXIN_BENCH_ITERATIONS: 1
+          TS_MIXIN_BENCH_WARMUPS: 0
+          TS_MIXIN_BENCH_TRANSFORM_ITERATIONS: 5

@@ -4,6 +4,7 @@ import {
     type BenchmarkPropertyVisibility,
     type PreviousWindowGraphOptions
 } from "../fixtures/generator.js"
+import type { BenchPackage } from "./paths.js"
 import type { TableMode } from "./report.js"
 
 // Centralized environment-variable parsing. Every scenario reads its tunables
@@ -30,7 +31,10 @@ export type BenchConfig = {
     staticCount             : number,
     // Per `tsc` run, in milliseconds. A shape that regressed into an exponential
     // fails its row after this instead of stalling the whole run.
-    compileTimeout          : number
+    compileTimeout          : number,
+    // The package named by `--against`: every end-to-end row measures it too,
+    // alternating with the current package sample by sample.
+    reference?              : BenchPackage
 }
 
 export function readBenchConfig(): BenchConfig {

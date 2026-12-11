@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises"
-import path from "node:path"
 import { performance } from "node:perf_hooks"
 import {
     createBenchmarkFixture,
@@ -11,8 +10,8 @@ import {
 } from "../fixtures/generator.js"
 import type { BenchConfig } from "../lib/env.js"
 import { scenarioSizes } from "../lib/env.js"
-import { measureRow } from "../lib/measure.js"
-import { generatedRoot, packageRoot, tsserverFile } from "../lib/paths.js"
+import { measureRow, type Sample } from "../lib/measure.js"
+import { currentPackage, fixtureRoot, type BenchPackage } from "../lib/paths.js"
 import type { BenchReport, BenchRow } from "../lib/report.js"
 import {
     assertNoDiagnostics,
@@ -26,20 +25,35 @@ import {
 
 export async function runTsServerEdit(config: BenchConfig): Promise<BenchReport> {
     const rows: BenchRow[] = []
+    const reference        = config.reference
 
     for (const scenario of editScenarios(config)) {
-        const fixture = await createBenchmarkFixture({
-            packageRoot,
-            root : path.join(generatedRoot, "edit"),
-            scenario
-        })
-
-        rows.push(await measureRow(scenarioDirectoryName(scenario), config, async () => {
-            return (await runEditProcessingRequests(fixture, config.editCount)).map((duration) => ({ duration }))
-        }))
+        rows.push(await measureRow(
+            scenarioDirectoryName(scenario),
+            config,
+            await editSample(currentPackage, "current", scenario, config.editCount),
+            reference === undefined ? undefined : await editSample(reference, "reference", scenario, config.editCount)
+        ))
     }
 
     return { id: "tsserver-edit", title: "Tsserver edit processing", rows }
+}
+
+async function editSample(
+    pkg: BenchPackage,
+    side: "current" | "reference",
+    scenario: BenchmarkScenario,
+    editCount: number
+): Promise<() => Promise<Sample[]>> {
+    const fixture = await createBenchmarkFixture({
+        packageRoot : pkg.root,
+        root        : fixtureRoot("edit", side),
+        scenario
+    })
+
+    return async () => {
+        return (await runEditProcessingRequests(pkg.tsserverFile, fixture, editCount)).map((duration) => ({ duration }))
+    }
 }
 
 function editScenarios(config: BenchConfig): BenchmarkScenario[] {
@@ -58,7 +72,11 @@ function editScenarios(config: BenchConfig): BenchmarkScenario[] {
         })
 }
 
-async function runEditProcessingRequests(fixture: BenchmarkFixture, requestedEditCount: number): Promise<number[]> {
+async function runEditProcessingRequests(
+    tsserverFile: string,
+    fixture: BenchmarkFixture,
+    requestedEditCount: number
+): Promise<number[]> {
     const session    = createTsServerSession(tsserverFile, fixture.directory)
     const editFiles  = fixture.mixinFiles.slice(-Math.min(requestedEditCount, fixture.mixinFiles.length))
     const textByFile = new Map<string, string>()

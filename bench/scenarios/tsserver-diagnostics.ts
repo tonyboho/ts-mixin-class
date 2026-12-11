@@ -1,17 +1,17 @@
 import { readFile } from "node:fs/promises"
-import path from "node:path"
 import { performance } from "node:perf_hooks"
 import {
     createBenchmarkFixture,
     defaultTsServerScenarios,
     previousWindowPropertiesScenario,
     scenarioDirectoryName,
+    type BenchmarkFixture,
     type BenchmarkScenario
 } from "../fixtures/generator.js"
 import type { BenchConfig } from "../lib/env.js"
 import { scenarioSizes } from "../lib/env.js"
 import { measureRow } from "../lib/measure.js"
-import { generatedRoot, packageRoot, tsserverFile } from "../lib/paths.js"
+import { currentPackage, fixtureRoot, type BenchPackage } from "../lib/paths.js"
 import type { BenchReport, BenchRow } from "../lib/report.js"
 import {
     assertNoDiagnostics,
@@ -25,20 +25,32 @@ import {
 
 export async function runTsServerDiagnostics(config: BenchConfig): Promise<BenchReport> {
     const rows: BenchRow[] = []
+    const reference        = config.reference
 
     for (const scenario of diagnosticsScenarios(config)) {
-        const fixture = await createBenchmarkFixture({
-            packageRoot,
-            root : path.join(generatedRoot, "tsserver"),
-            scenario
-        })
-
-        rows.push(await measureRow(scenarioDirectoryName(scenario), config, async () => {
-            return { duration: await runSemanticDiagnosticsRequest(fixture.directory, fixture.consumerFile) }
-        }))
+        rows.push(await measureRow(
+            scenarioDirectoryName(scenario),
+            config,
+            await diagnosticsSample(currentPackage, "current", scenario),
+            reference === undefined ? undefined : await diagnosticsSample(reference, "reference", scenario)
+        ))
     }
 
     return { id: "tsserver-diagnostics", title: "Tsserver semantic diagnostics", rows }
+}
+
+async function diagnosticsSample(
+    pkg: BenchPackage,
+    side: "current" | "reference",
+    scenario: BenchmarkScenario
+): Promise<() => Promise<{ duration: number }>> {
+    const fixture = await createBenchmarkFixture({
+        packageRoot : pkg.root,
+        root        : fixtureRoot("tsserver", side),
+        scenario
+    })
+
+    return async () => ({ duration: await runSemanticDiagnosticsRequest(pkg.tsserverFile, fixture) })
 }
 
 function diagnosticsScenarios(config: BenchConfig): BenchmarkScenario[] {
@@ -57,9 +69,12 @@ function diagnosticsScenarios(config: BenchConfig): BenchmarkScenario[] {
         })
 }
 
-async function runSemanticDiagnosticsRequest(fixtureDirectory: string, consumerFile: string): Promise<number> {
+async function runSemanticDiagnosticsRequest(
+    tsserverFile: string,
+    { directory, consumerFile }: BenchmarkFixture
+): Promise<number> {
     const text    = await readFile(consumerFile, "utf8")
-    const session = createTsServerSession(tsserverFile, fixtureDirectory)
+    const session = createTsServerSession(tsserverFile, directory)
 
     try {
         await openFile(session, consumerFile, text)

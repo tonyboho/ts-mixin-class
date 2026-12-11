@@ -5,21 +5,31 @@ import path from "node:path"
 //
 // A scenario produces a BenchReport: a titled table whose rows each carry the
 // raw duration samples for one measured case (plus an optional per-step
-// breakdown shown in the full table, the measured process's peak memory, or the
-// failure that ended the row). The orchestrator renders the reports and, when a
-// saved baseline is supplied, appends delta columns comparing each row's medians
-// against the baseline -- the "measure, change, measure, compare" loop.
+// breakdown shown in the full table, the measured process's peak memory and CPU
+// time, or the failure that ended the row). The orchestrator renders the reports
+// and, when a saved baseline is supplied, appends delta columns comparing each
+// row's medians against the baseline -- the "measure, change, measure, compare"
+// loop. A row measured with `--against` also carries the reference package's
+// samples, taken in alternation with its own, and the `Δ ref` columns compare the
+// two sample by sample.
 
 export type TableMode = "compact" | "full"
 
-export type BenchRow = {
-    name        : string,
+export type RowSamples = {
     samples     : number[],
-    breakdown?  : Record<string, number>,
     // Peak resident set size per sample, in kilobytes.
     peakMemory? : number[],
+    // CPU time per sample, in milliseconds.
+    cpuTime?    : number[],
     // Why the row stopped; its samples are then incomplete and not reported.
     failure?    : string
+}
+
+export type BenchRow = RowSamples & {
+    name       : string,
+    breakdown? : Record<string, number>,
+    // The same row measured on the `--against` package, sample for sample.
+    reference? : RowSamples
 }
 
 export type BenchReport = {
@@ -111,6 +121,8 @@ function renderReport(report: BenchReport, table: TableMode, baseline: Baseline 
         breakdownKeys : table === "full" ? collectBreakdownKeys(report) : [],
         nameWidth     : Math.max(NAME_WIDTH, ...report.rows.map((row) => row.name.length)),
         withMemory    : report.rows.some((row) => row.peakMemory !== undefined),
+        withCpu       : report.rows.some((row) => row.cpuTime !== undefined),
+        withReference : report.rows.some((row) => row.reference !== undefined),
         withDelta     : baselineRows !== undefined
     }
     const lines               = [ renderHeader(layout) ]
@@ -120,6 +132,10 @@ function renderReport(report: BenchReport, table: TableMode, baseline: Baseline 
 
         if (row.failure !== undefined) {
             lines.push(...failureLines(row.failure).map((line) => `    ${line}`))
+        }
+
+        if (row.reference?.failure !== undefined) {
+            lines.push(...failureLines(`reference: ${row.reference.failure}`).map((line) => `    ${line}`))
         }
     }
 
@@ -131,6 +147,8 @@ type TableLayout = {
     breakdownKeys : string[],
     nameWidth     : number,
     withMemory    : boolean,
+    withCpu       : boolean,
+    withReference : boolean,
     withDelta     : boolean
 }
 
@@ -138,7 +156,17 @@ function renderHeader(layout: TableLayout): string {
     const columns = [
         ...(layout.table === "compact" ? [ "median" ] : [ "min", "median", "mean", "max" ]),
         ...(layout.withMemory ? [ "peak mem" ] : []),
+        ...(layout.withCpu ? [ "cpu" ] : []),
         ...(layout.table === "compact" ? [] : [ ...layout.breakdownKeys, "samples" ]),
+        ...(layout.withReference
+            ? [
+                "ref",
+                "Δ ref",
+                "±",
+                ...(layout.withCpu ? [ "Δ ref cpu" ] : []),
+                ...(layout.withMemory ? [ "Δ ref mem" ] : [])
+            ]
+            : []),
         ...(layout.withDelta ? [ "Δ base" ] : []),
         ...(layout.withDelta && layout.withMemory ? [ "Δ mem" ] : [])
     ]
@@ -153,6 +181,7 @@ function renderRow(row: BenchRow, layout: TableLayout, baselineRow: BaselineRow 
     const failed     = row.failure !== undefined
     const stats      = failed || row.samples.length === 0 ? undefined : durationStats(row.samples)
     const memory     = failed || row.peakMemory === undefined ? undefined : durationStats(row.peakMemory).median
+    const cpu        = failed || row.cpuTime === undefined ? undefined : durationStats(row.cpuTime).median
     const timeCells  = layout.table === "compact"
         ? [ stats === undefined ? "FAILED" : formatMs(stats.median) ]
         : stats === undefined
@@ -164,6 +193,7 @@ function renderRow(row: BenchRow, layout: TableLayout, baselineRow: BaselineRow 
     const cells      = [
         ...timeCells,
         ...(layout.withMemory ? [ memory === undefined ? "-" : formatMemory(memory) ] : []),
+        ...(layout.withCpu ? [ cpu === undefined ? "-" : formatMs(cpu) ] : []),
         ...(layout.table === "compact"
             ? []
             : [
@@ -172,6 +202,7 @@ function renderRow(row: BenchRow, layout: TableLayout, baselineRow: BaselineRow 
                 }),
                 String(row.samples.length)
             ]),
+        ...(layout.withReference ? referenceCells(row, layout) : []),
         ...(layout.withDelta ? [ deltaCell(stats?.median, baseTime, baseFailed) ] : []),
         ...(layout.withDelta && layout.withMemory ? [ deltaCell(memory, baseMemory, baseFailed) ] : [])
     ]
@@ -180,6 +211,75 @@ function renderRow(row: BenchRow, layout: TableLayout, baselineRow: BaselineRow 
         row.name.padEnd(layout.nameWidth),
         ...cells.map((cell) => cell.padStart(COLUMN_WIDTH))
     ].join(" ")
+}
+
+// The reference median, then each metric's paired delta: the median over the
+// samples of `current[i] / reference[i] - 1`. Sample `i` of both sides comes from
+// the same round of the alternation, so the pair saw the same machine load; a
+// median of per-pair ratios discards a round that one load spike skewed, while a
+// ratio of the two medians would mix rounds.
+//
+// `±` is the half-width of an approximate 95% interval around the time delta (the
+// box-plot notch, 1.58 * IQR / sqrt(n), over the same ratios). Alternation removes
+// the drift between two runs, not the spread of single runs: on a shared machine
+// one compile of the same fixture varies by ±30%, so a delta inside `±` is not a
+// difference. More samples narrow it.
+function referenceCells(row: BenchRow, layout: TableLayout): string[] {
+    const reference = row.reference
+    const metrics   = [
+        (samples: RowSamples) => samples.samples,
+        ...(layout.withCpu ? [ (samples: RowSamples) => samples.cpuTime ] : []),
+        ...(layout.withMemory ? [ (samples: RowSamples) => samples.peakMemory ] : [])
+    ]
+    // `Δ ref`, `±`, then the other metrics' deltas.
+    const cells = (first: string, rest: string) => [ first, rest, ...metrics.slice(1).map(() => rest) ]
+
+    if (reference === undefined) {
+        return [ "-", ...cells("", "") ]
+    }
+
+    if (reference.failure !== undefined) {
+        return [ "FAILED", ...cells(row.failure === undefined ? "ref FAIL" : "-", "-") ]
+    }
+
+    const ratios = metrics.map((metric) => {
+        return row.failure === undefined ? pairedRatios(metric(row), metric(reference)) : []
+    })
+    const time   = ratios[0]!
+
+    return [
+        reference.samples.length === 0 ? "-" : formatMs(durationStats(reference.samples).median),
+        time.length === 0 ? "-" : formatPercent(durationStats(time).median - 1),
+        time.length < 3 ? "-" : `±${(medianInterval(time) * 100).toFixed(1)}%`,
+        ...ratios.slice(1).map((each) => each.length === 0 ? "-" : formatPercent(durationStats(each).median - 1))
+    ]
+}
+
+function pairedRatios(current: number[] | undefined, reference: number[] | undefined): number[] {
+    const count            = Math.min(current?.length ?? 0, reference?.length ?? 0)
+    const ratios: number[] = []
+
+    for (let index = 0; index < count; index++) {
+        if (reference![index]! > 0) {
+            ratios.push(current![index]! / reference![index]!)
+        }
+    }
+
+    return ratios
+}
+
+function medianInterval(values: number[]): number {
+    const sorted = [ ...values ].sort((left, right) => left - right)
+
+    return 1.58 * (quantile(sorted, 0.75) - quantile(sorted, 0.25)) / Math.sqrt(sorted.length)
+}
+
+function quantile(sorted: number[], fraction: number): number {
+    const position = (sorted.length - 1) * fraction
+    const lower    = Math.floor(position)
+    const upper    = Math.ceil(position)
+
+    return sorted[lower]! + (sorted[upper]! - sorted[lower]!) * (position - lower)
 }
 
 function deltaCell(current: number | undefined, base: number | undefined, baseFailed: boolean): string {
@@ -255,7 +355,11 @@ function formatDelta(current: number, base: number): string {
         return "n/a"
     }
 
-    const percent = ((current - base) / base) * 100
+    return formatPercent((current - base) / base)
+}
+
+function formatPercent(fraction: number): string {
+    const percent = fraction * 100
     const sign    = percent > 0 ? "+" : ""
 
     return `${sign}${percent.toFixed(1)}%`

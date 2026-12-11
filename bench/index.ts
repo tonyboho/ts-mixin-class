@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { readBenchConfig, type BenchConfig } from "./lib/env.js"
-import { measuresOtherCheckout, packageRoot, resultsRoot } from "./lib/paths.js"
+import { benchPackage, measuresOtherCheckout, packageRoot, resultsRoot } from "./lib/paths.js"
 import {
     buildBaseline,
     failedRows,
@@ -18,14 +18,19 @@ import { runTsServerEdit } from "./scenarios/tsserver-edit.js"
 
 // Single benchmark entry point.
 //
-//   node dist/bench/index.js [scenario] [--full] [--save <name>] [--baseline <name>]
+//   node dist/bench/index.js [scenario] [--full] [--save <name>] [--baseline <name>] [--against <path>]
 //
 // scenario: all (default) | transform | compile | tsserver | edit
 //   --full           full statistics table instead of the median-only compact one
 //   --save <name>    write a baseline snapshot to bench/results/<name>.json
 //   --baseline <name>  compare each row's median against that saved snapshot
+//   --against <path>   measure another built checkout in the same run, alternating
+//                      with this one sample by sample (the `Δ ref` columns)
 //
 // The compare loop: `--save base` before a change, `--baseline base` after it.
+// Two runs are minutes apart, so on a shared machine their difference includes
+// whatever else the machine did in between; `--against` takes both sides of every
+// pair under the same load.
 // Every run also writes its rendered output to bench/results/report.txt.
 // A row that fails (a checker error on the valid fixture, out of memory, a timeout)
 // is reported in its table and makes the run exit with code 1.
@@ -64,6 +69,15 @@ if (failures.length > 0) {
     process.exitCode = 1
 }
 
+// An older reference failing a row it never handled is a finding, not a failure of
+// this checkout: reported, but the exit code stays with the current package.
+const referenceFailures = reports.flatMap((report) => report.rows.filter((row) => row.reference?.failure !== undefined))
+
+if (referenceFailures.length > 0) {
+    emit("")
+    emit(`The reference failed ${referenceFailures.length} row(s): ${referenceFailures.map((row) => row.name).join(", ")}`)
+}
+
 await writeReport()
 
 async function runScenarios(scenario: Scenario, config: BenchConfig): Promise<BenchReport[]> {
@@ -75,7 +89,11 @@ async function runScenarios(scenario: Scenario, config: BenchConfig): Promise<Be
         throw new Error("The transform scenario measures this checkout only; unset TS_MIXIN_BENCH_PACKAGE_ROOT.")
     }
 
-    if ((scenario === "all" && !measuresOtherCheckout) || scenario === "transform") {
+    if ((scenario === "transform" || scenario === "config-shape") && config.reference !== undefined) {
+        throw new Error(`The ${scenario} scenario measures this checkout only; drop --against.`)
+    }
+
+    if ((scenario === "all" && !measuresOtherCheckout && config.reference === undefined) || scenario === "transform") {
         reports.push(runTransformPass(config))
     }
 
@@ -111,6 +129,14 @@ function printHeader(config: BenchConfig, scenario: Scenario): void {
         emit(`package=${packageRoot} (TS_MIXIN_BENCH_PACKAGE_ROOT; the transform scenario is skipped)`)
     }
 
+    if (config.reference !== undefined) {
+        emit([
+            `reference=${config.reference.root}`,
+            "(--against: rows alternate both packages sample by sample;",
+            "Δ ref = median of the paired current/reference ratios; the transform scenario is skipped)"
+        ].join(" "))
+    }
+
     if (scenario === "all" || scenario === "transform") {
         emit(`transform-pass: innerIterations=${config.transformPassIterations} pass=${config.passMode}`)
     }
@@ -134,14 +160,19 @@ function printHeader(config: BenchConfig, scenario: Scenario): void {
 }
 
 function withCliOverrides(config: BenchConfig, cli: CliArgs): BenchConfig {
-    return cli.full ? { ...config, table: "full" } : config
+    return {
+        ...config,
+        ...(cli.full ? { table: "full" as const } : {}),
+        ...(cli.against === undefined ? {} : { reference: benchPackage(cli.against) })
+    }
 }
 
 type CliArgs = {
     scenario  : Scenario,
     full      : boolean,
     save?     : string,
-    baseline? : string
+    baseline? : string,
+    against?  : string
 }
 
 function parseArgs(args: string[]): CliArgs {
@@ -150,12 +181,19 @@ function parseArgs(args: string[]): CliArgs {
     for (let index = 0; index < args.length; index++) {
         const arg = args[index]!
 
+        // pnpm forwards the separator of `pnpm run bench -- --save base` verbatim.
+        if (arg === "--") {
+            continue
+        }
+
         if (arg === "--full") {
             result.full = true
         } else if (arg === "--save") {
             result.save = requireValue(args, ++index, "--save")
         } else if (arg === "--baseline") {
             result.baseline = requireValue(args, ++index, "--baseline")
+        } else if (arg === "--against") {
+            result.against = requireValue(args, ++index, "--against")
         } else if (!arg.startsWith("--")) {
             result.scenario = scenarioArg(arg)
         } else {
@@ -170,7 +208,7 @@ function requireValue(args: string[], index: number, flag: string): string {
     const value = args[index]
 
     if (value === undefined || value.startsWith("--")) {
-        throw new Error(`${flag} requires a name argument.`)
+        throw new Error(`${flag} requires an argument.`)
     }
 
     return value

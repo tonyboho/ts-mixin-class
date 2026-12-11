@@ -77,6 +77,42 @@ config"). It runs a **depth sweep** so the scaling curve is visible (`flat` ~O(D
 
 ## Compare a change (measure, change, measure, compare)
 
+### Both versions in one run: `--against`
+
+Measure the two versions in the same run. Build the other one in a separate
+worktree and pass its path:
+
+```bash
+git worktree add --detach ../ts-mixin-class-0.0.19 ts-mixin-class@0.0.19
+(cd ../ts-mixin-class-0.0.19 && pnpm install --frozen-lockfile && pnpm run build)
+TS_MIXIN_BENCH_ITERATIONS=15 pnpm --silent run bench:compile -- --against ../ts-mixin-class-0.0.19
+```
+
+Every `compile`, `tsserver` and `edit` row then generates a second copy of its
+fixture, linked to that package and its own TypeScript, and alternates the two
+sample by sample: current, reference, reference, current, … The extra columns:
+
+- `ref` — the reference package's median;
+- `Δ ref` — the median over the rounds of `current / reference − 1`; the two
+  samples of a round ran back to back, under the same load;
+- `±` — an approximate 95% interval around `Δ ref` (1.58 × IQR / √n over the
+  same ratios). A `Δ ref` inside it is not a difference;
+- `Δ ref cpu`, `Δ ref mem` — the same paired delta for the CPU time and peak
+  memory of the `tsc` process (compile rows only).
+
+Take enough samples. On a shared machine a single compile of the same fixture
+varies by ±30%, so the default 3 samples leave a `±` of tens of percent.
+`--against .` measures this checkout against itself and shows how noisy the
+machine is. A reference row that fails shows `ref FAIL`, with its error under the
+row; only failures of the current package set the exit code. The `transform` scenario runs this checkout's transformer in-process, so it is
+skipped.
+
+To measure your own source change, keep the state before it in a worktree
+(`git worktree add --detach ../before HEAD`, then install and build it there), and
+run the changed checkout with `--against ../before`.
+
+### Saved baselines: `--save` / `--baseline`
+
 Save a baseline, make the source change, re-run against the baseline:
 
 ```bash
@@ -94,22 +130,19 @@ Baselines are JSON snapshots in `bench/results/` (gitignored). `--save`/
 compares each row's median against the baseline's, and `Δ mem` its peak memory.
 A row that failed in the baseline shows `was FAIL`.
 
-To compare against a release, build it in a separate worktree and point the bench
-at it with `TS_MIXIN_BENCH_PACKAGE_ROOT`: the current scenarios then measure that
-package with its own TypeScript. The `transform` scenario runs this checkout's
-transformer in-process, so it is skipped.
+The two runs are minutes apart, so their Δ also contains whatever else the machine
+did in between: on a shared machine unchanged code has shown ±40%. Use it to spot
+large changes; to decide whether a change costs time, use `--against`.
 
-```bash
-git worktree add --detach ../ts-mixin-class-0.0.19 ts-mixin-class@0.0.19
-(cd ../ts-mixin-class-0.0.19 && pnpm install --frozen-lockfile && pnpm run build)
-TS_MIXIN_BENCH_PACKAGE_ROOT=../ts-mixin-class-0.0.19 pnpm --silent run bench -- --save v0.0.19
-pnpm --silent run bench -- --baseline v0.0.19
-```
+`TS_MIXIN_BENCH_PACKAGE_ROOT=<path>` runs the end-to-end scenarios against another
+built checkout instead of this one (the `transform` scenario is skipped). With
+`--against` it lets both sides be other checkouts.
 
 ## Output detail
 
 `pnpm run bench` uses the full table (min / median / mean / max, sample count,
-and the transform-pass step breakdown). The single-scenario scripts and a bare
+and the transform-pass step breakdown). Compile rows also show the `tsc` process's
+peak memory and CPU time. The single-scenario scripts and a bare
 `node dist/bench/index.js` default to a compact median-only table; pass `--full`
 to expand them, or `--full` is implied for the top-level `bench` script.
 

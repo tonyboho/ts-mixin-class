@@ -14,6 +14,13 @@ export type TsServerMessage = {
 
 export type TsServerResponse = TsServerMessage
 
+// How long one tsserver request (and the final exit) may take before the test fails.
+// It only has to catch a hung or dead server. Opening a file of the fixture corpus loads
+// and transforms the whole project: 3–6 s on an idle machine, and a full `pnpm test`
+// runs several tests in parallel, each with its own tsserver or tsc — a 10 s limit
+// failed `tsserver-diagnostics` and `stress-references` there on a correct server.
+const tsServerTimeout = 60_000
+
 export function assertResponseBody<Body>(t: Test, response: TsServerResponse): Body {
     t.true(response.success, response.message ?? `tsserver ${response.command ?? "request"} succeeds`)
 
@@ -92,7 +99,7 @@ export function openTsServerSession(
                     pendingResponses.delete(seq)
                     reject(new Error(`Timed out waiting for tsserver response to ${command}.`))
                 },
-                10_000
+                tsServerTimeout
             )
 
             pendingResponses.set(seq, (response) => {
@@ -162,7 +169,7 @@ async function waitForExit(server: ReturnType<typeof fork>): Promise<void> {
                 server.kill()
                 reject(new Error("Timed out waiting for tsserver to exit."))
             },
-            10_000
+            tsServerTimeout
         )
 
         server.once("exit", () => {

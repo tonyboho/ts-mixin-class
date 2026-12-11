@@ -1402,6 +1402,32 @@ meaning in that type literal (TS2683 in both planes, off-screen in source view):
 annotation and degrades anything else to `any` — naming the class value there would
 reintroduce the cycle.
 
+**Perf: the interface `["constructor"]` is what deep base chains pay since 0.0.19** (measured
+2026-12, emit plane). Against 0.0.19, both packages alternating run by run on the same fixtures:
+no difference at 30 mixins in either plane, with or without a base chain; the `base-chain` rows
+went from ~1.0 s to ~1.4 s of check time at 80 mixins and from 3.8 s to 4.8 s at 160 (whole build
+7.0 → 8.2 s). The `+42%` that first showed it compared two separate bench runs — mostly the
+machine, not the code (see `--against` in `bench/README.md`). The counters put nearly all of the
+growth on the emit interface member: deleting just that member from the pretransformed 160-mixin
+base-chain fixture takes symbols 94.7k → 29.1k and instantiations 49.3k → 20.3k, and the CPU
+profile diff sits in `checkInterfaceDeclaration` → `propertiesRelatedTo` (`interface Mixin_i
+extends Base_k, Dep` comparing the two constructor types). Check time without it was 15–30% lower
+in most series, not all (single runs vary ±30% on the shared machine). Tried on the same fixture,
+none cheaper:
+- the `Omit<ClassStatics<typeof Dep>>` bags — time indistinguishable, and TS2321 comes back (above);
+- a conditional type instead of `Exclude` in the key filter — counters and time unchanged;
+- dropping the factory class's `implements` — unchanged;
+- the flat `Dep["constructor"]` intersection with no alias around it (not the aliased form above,
+  which hung) — instantiations 49k → 70k, no faster.
+
+Not tried: a NAMED statics type per mixin, exported from its module and referenced by dependents,
+so the checker compares one declared type instead of re-expanding the mapped bags. It needs
+cross-file imports and its own `.d.ts` path, and would pay off only on 80+ mixin chains — not worth
+it while graphs of realistic size show no cost. Re-measure with
+`TS_MIXIN_BENCH_REQUIRED_BASE_SIZES=80,160 TS_MIXIN_BENCH_ITERATIONS=40 pnpm run bench:compile --
+--against <0.0.19 checkout>` — on the shared machine 12 pairs still left the 80-mixin row at
++11.5% ±16.6%, and a self-comparison (`--against .`) at +12.8% ±12.0%.
+
 **Static receiver typing (emit).** Inside the factory, `this` in a static context is the inner
 `typeof __X$class`, whose statics come from the `base` parameter — not the public mixin type
 (the generated `.new`, the construction brand, `mix`). Source view keeps a real class, so

@@ -725,32 +725,7 @@ export function createMixinValueCastType(
         factory.createTypeQueryNode(factory.createIdentifier(ref.localFactoryName))
     ])
     const requiredBase      = requiredBaseType(tsInstance, declaration)
-    // Source view inherits the dependencies' base marker through the static side of the
-    // generated base. The emit factory strips those symbols for declaration emit
-    // (TS4023/TS4025). Recover them on the VALUE cast, where the types are nameable via
-    // the direct dependencies, including when their required base is private.
-    // Keep the bare marker for a mixin with no own extends: the declaration reader
-    // follows the published interface edges to resolve transitive base constraints.
-    const inheritedBaseTypes           = requiredBase === undefined
-        ? dependencyRefs.flatMap(({ localValueName }) => localValueName === undefined ? [] : [
-            factory.createIndexedAccessTypeNode(
-                factory.createTypeQueryNode(dottedNameToEntityName(tsInstance, localValueName)),
-                factory.createTypeQueryNode(factory.createIdentifier(metadataBaseLocalName))
-            )
-        ])
-        : []
-    const metadataTypes: ts.TypeNode[] = [ createRuntimeMixinClassType(tsInstance, declaration) ]
-
-    if (inheritedBaseTypes.length > 0) {
-        metadataTypes.push(factory.createTypeLiteralNode([
-            factory.createPropertySignature(
-                [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
-                factory.createComputedPropertyName(factory.createIdentifier(metadataBaseLocalName)),
-                undefined,
-                intersectionOrSingle(tsInstance, inheritedBaseTypes)
-            )
-        ]))
-    }
+    const metadataTypes     = createMixinMetadataTypes(tsInstance, declaration, dependencyRefs)
 
     if (typeParameters !== undefined) {
         // A generic CONSTRUCTION mixin: the generated `"new"<T>` comes first (so it wins over
@@ -843,6 +818,44 @@ export function createMixinValueCastType(
         ]),
         ...metadataTypes
     ])
+}
+
+// The mixin value's own metadata statics, shared by both planes: its `RuntimeMixinClass`
+// marker plus, for a mixin with no own `extends`, a `[base]` property recovered from the
+// direct dependencies. Neither plane inherits the dependencies' markers through their
+// statics: the emit factory strips them for declaration emit (TS4023/TS4025), and source
+// view strips them so its value type matches. The inherited `[base]` is written as indexed
+// access into the dependency values, so it is nameable even when their required base is
+// private. The bare own marker stays: the declaration reader follows the published
+// interface edges to resolve transitive base constraints.
+export function createMixinMetadataTypes(
+    tsInstance: TypeScript,
+    declaration: ts.ClassDeclaration,
+    dependencyRefs: readonly ResolvedMixinRef[]
+): ts.TypeNode[] {
+    const factory                      = tsInstance.factory
+    const inheritedBaseTypes           = requiredBaseType(tsInstance, declaration) === undefined
+        ? dependencyRefs.flatMap(({ localValueName }) => localValueName === undefined ? [] : [
+            factory.createIndexedAccessTypeNode(
+                factory.createTypeQueryNode(dottedNameToEntityName(tsInstance, localValueName)),
+                factory.createTypeQueryNode(factory.createIdentifier(metadataBaseLocalName))
+            )
+        ])
+        : []
+    const metadataTypes: ts.TypeNode[] = [ createRuntimeMixinClassType(tsInstance, declaration) ]
+
+    if (inheritedBaseTypes.length > 0) {
+        metadataTypes.push(factory.createTypeLiteralNode([
+            factory.createPropertySignature(
+                [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ],
+                factory.createComputedPropertyName(factory.createIdentifier(metadataBaseLocalName)),
+                undefined,
+                intersectionOrSingle(tsInstance, inheritedBaseTypes)
+            )
+        ]))
+    }
+
+    return metadataTypes
 }
 
 export function createRuntimeMixinClassType(

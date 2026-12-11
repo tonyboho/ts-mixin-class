@@ -16,7 +16,8 @@ import {
     consumerBaseSuffix,
     mixinApplyMemberLocalName,
     mixinApplySuffix,
-    generatedName
+    generatedName,
+    runtimeMixinClassLocalName
 } from "./naming.js"
 import { extendsClause, requiredBaseType } from "./heritage.js"
 import { cloneExpressionWithTypeArguments, MixinTransformError } from "./expand-util.js"
@@ -48,7 +49,7 @@ import { userClassDecorators } from "./decorators.js"
 import { cloneNode, deepCloneNode } from "./util.js"
 import { generatedTextRange, preserveSourceViewGeneratedClassLikeRange, preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
-import { createRuntimeMixinClassType, createFactoryStaticsType } from "./mixin-factory.js"
+import { createFactoryStaticsType, createMixinMetadataTypes } from "./mixin-factory.js"
 import { createMixinApplySignature } from "./mixin-apply-type.js"
 import { addMixinConstructorMember, mergedMixinConstructorSignatures } from "./mixin-instance-constructor.js"
 
@@ -276,7 +277,7 @@ export function expandSourceViewMixinClass(
             isConstructionMixin
                 ? { branded: brandConstructionBase, omitInheritedStaticNew: construction.dropInheritedStaticNew }
                 : undefined,
-            [ createRuntimeMixinClassType(tsInstance, declaration), apply ]
+            [ ...createMixinMetadataTypes(tsInstance, declaration, dependencyRefs), apply ]
         )
         const implementsClause = declaration.heritageClauses?.find((heritageClause) => {
             return heritageClause.token === tsInstance.SyntaxKind.ImplementsKeyword
@@ -450,13 +451,18 @@ function createSourceViewMixinMetadataBase(
                 factory.createKeywordTypeNode(tsInstance.SyntaxKind.ObjectKeyword)
             )
         : createSourceViewConsumerBaseHeadType(tsInstance, requiredBase, undefined, undefined, construction)
-    // Built FRESH per use site — a type node cannot appear in two tree positions.
-    const omittedDependencyStatics = (): ts.TypeNode => replaceInheritedStaticNew
-        ? factory.createUnionTypeNode([
-            factory.createLiteralTypeNode(factory.createStringLiteral("mix")),
-            factory.createLiteralTypeNode(factory.createStringLiteral("new"))
-        ])
-        : factory.createLiteralTypeNode(factory.createStringLiteral("mix"))
+    // Built FRESH per use site — a type node cannot appear in two tree positions. The
+    // dependencies' marker symbols are dropped like in the emit factory: the mixin's own
+    // metadata (`createMixinMetadataTypes`) re-states `[base]` for the whole chain, so an
+    // inherited marker would only intersect the dependencies' bases into it.
+    const omittedDependencyStatics = (): ts.TypeNode => factory.createUnionTypeNode([
+        factory.createLiteralTypeNode(factory.createStringLiteral("mix")),
+        ...(replaceInheritedStaticNew ? [ factory.createLiteralTypeNode(factory.createStringLiteral("new")) ] : []),
+        factory.createTypeOperatorNode(
+            tsInstance.SyntaxKind.KeyOfKeyword,
+            factory.createTypeReferenceNode(runtimeMixinClassLocalName, undefined)
+        )
+    ])
     const castType                 = factory.createIntersectionTypeNode([
         headType,
         ...(replaceInheritedStaticNew ? [ permissiveStaticNewType(tsInstance) ] : []),
@@ -471,7 +477,7 @@ function createSourceViewMixinMetadataBase(
                     omittedDependencyStatics()
                 ])
             }),
-        createRuntimeMixinClassType(tsInstance, declaration),
+        ...createMixinMetadataTypes(tsInstance, declaration, dependencyRefs),
         apply
     ])
 

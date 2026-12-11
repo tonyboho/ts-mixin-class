@@ -11,11 +11,13 @@ import type { CommandResult, TypeScriptFixtureSourceFile } from "./util.js"
 // constituent of a synthetic intersection property without removing duplicates, and the
 // generated statics intersections meet each declaration once per path through the mixin graph.
 // In this graph every mixin applies its two predecessors, so the number of paths grows like
-// the Fibonacci sequence: at depth 32 the unpatched source view spends ~1.3 GB on those arrays
-// (and runs out of memory a few levels deeper), the patched one ~0.13 GB.
+// the Fibonacci sequence: at depth 33 the unpatched source view spends ~1.1 GB on those arrays
+// (and runs out of memory a few levels deeper), the patched one ~0.2 GB. The declarations that
+// pile up here are the user statics: without them this graph stays at ~0.18 GB unpatched.
+// Depth 34 would need ~1.8 GB, past the default heap of a small CI runner.
 
 const tscBinary = path.join(packageRoot, "node_modules", "typescript", "bin", "tsc")
-const depth     = 32
+const depth     = 33
 
 function diamondSources(): TypeScriptFixtureSourceFile[] {
     const mixins = Array.from({ length: depth }, (_, index): TypeScriptFixtureSourceFile => {
@@ -29,6 +31,7 @@ function diamondSources(): TypeScriptFixtureSourceFile[] {
                 "",
                 "@mixin()",
                 `export class M${index}${dependencies.length === 0 ? "" : ` implements ${dependencies.map((dependency) => `M${dependency}`).join(", ")}`} {`,
+                `    static tag${index}: number = ${index}`,
                 `    value${index}: number = ${index}`,
                 "}",
                 ""

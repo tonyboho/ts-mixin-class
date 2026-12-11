@@ -39,10 +39,11 @@ import type { TypeScript } from "./util.js"
 // source heritage-type span (the `<...>` type arguments and trailing trivia) so no
 // source text is stranded in a SyntaxList gap (invariant #5) while no synthetic
 // node overlaps the base name itself.
-// `extraStaticsTypes` extends the cast's statics intersection — a `@mixin` class rides
-// its `RuntimeMixinClass<...>` metadata through here (the mixin's own heritage takes
-// this same fast path; the extra members are fully synthetic and join the uniform
-// cast stamp).
+// `mixinStatics` is set for a `@mixin` class (its own heritage takes this same fast
+// path): its metadata statics extend the cast's statics intersection, and the
+// dependency bags then drop their `RuntimeMixinClass` markers, which the mixin's own
+// metadata re-states (as in the emit factory). The extra members are fully synthetic
+// and join the uniform cast stamp.
 export function navigableConsumerBaseClassHeritage(
     tsInstance: TypeScript,
     extendsType: ts.ExpressionWithTypeArguments,
@@ -51,7 +52,7 @@ export function navigableConsumerBaseClassHeritage(
     generatedHeritageTypeRange: ts.ExpressionWithTypeArguments,
     typeParameters: readonly ts.TypeParameterDeclaration[] | undefined,
     construction: ConstructionBrand | undefined,
-    extraStaticsTypes: ts.TypeNode[] = []
+    mixinStatics?: ts.TypeNode[]
 ): ts.HeritageClause {
     const factory = tsInstance.factory
 
@@ -75,7 +76,7 @@ export function navigableConsumerBaseClassHeritage(
         linearizedMixinRefs,
         typeParameters,
         construction,
-        extraStaticsTypes
+        mixinStatics
     )
     const castType        = cast.type
     const innerAs         = factory.createAsExpression(
@@ -257,9 +258,14 @@ function createNavigableConsumerBaseCastType(
     linearizedMixinRefs: ResolvedMixinRef[],
     typeParameters: readonly ts.TypeParameterDeclaration[] | undefined,
     construction: ConstructionBrand | undefined,
-    extraStaticsTypes: ts.TypeNode[] = []
+    mixinStatics: ts.TypeNode[] | undefined
 ): { type: ts.TypeNode } {
     const factory = tsInstance.factory
+    // Built FRESH per use site — a type node cannot appear in two tree positions.
+    const dependencyStatics = (): ts.TypeNode[] => [
+        ...mixinStaticsTypes(tsInstance, linearizedMixinRefs, mixinStatics !== undefined),
+        ...mixinStatics ?? []
+    ]
 
     const clonedTypeReference = (heritageType: ts.ExpressionWithTypeArguments): ts.TypeNode =>
         factory.createTypeReferenceNode(
@@ -298,8 +304,7 @@ function createNavigableConsumerBaseCastType(
                     instanceType,
                     signatureTypeParameters
                 ),
-                ...mixinStaticsTypes(tsInstance, linearizedMixinRefs),
-                ...extraStaticsTypes
+                ...dependencyStatics()
             ])
         }
     }
@@ -320,8 +325,7 @@ function createNavigableConsumerBaseCastType(
         )
     const staticsTypes        = [
         createStaticsBag(tsInstance, expressionToEntityName(tsInstance, extendsType.expression)),
-        ...mixinStaticsTypes(tsInstance, linearizedMixinRefs),
-        ...extraStaticsTypes
+        ...dependencyStatics()
     ]
 
     return {

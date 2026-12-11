@@ -17,7 +17,8 @@ import {
     classStaticsLocalName,
     emptyLocalName,
     mixinChainLocalName,
-    mixinChainLinearizedLocalName
+    mixinChainLinearizedLocalName,
+    runtimeMixinClassLocalName
 } from "./naming.js"
 import type { LinearizationPlanSlice } from "./linearization.js"
 import { cloneNode, deepCloneNode } from "./util.js"
@@ -31,22 +32,22 @@ import type { TypeScript } from "./util.js"
 // mixin's `new` as a property-typed member would force strict (contravariant)
 // parameter checking and make the consumer's stricter `new` an incompatible
 // static-side override (TS2417), so it is excluded here.
-function createMixinStaticsType(
-    tsInstance: TypeScript,
-    valueName: string
-): ts.TypeNode {
-    return createStaticsBag(tsInstance, dottedNameToEntityName(tsInstance, valueName))
-}
-
 // The statics bag of every applied mixin whose runtime value is available in the
-// file (`Omit<typeof X, "prototype" | "new">` each). Shared by all four base casts.
+// file (`Omit<typeof X, "prototype" | "new" | "mix">` each). Shared by all four base
+// casts and, with `omitMetadata`, by a `@mixin` class's own navigable heritage — a
+// mixin re-states its `RuntimeMixinClass` markers itself.
 export function mixinStaticsTypes(
     tsInstance: TypeScript,
-    mixinRefs: ResolvedMixinRef[]
+    mixinRefs: ResolvedMixinRef[],
+    omitMetadata = false
 ): ts.TypeNode[] {
     return mixinRefs
         .filter((ref) => ref.localValueName !== undefined)
-        .map((ref) => createMixinStaticsType(tsInstance, ref.localValueName as string))
+        .map((ref) => createStaticsBag(
+            tsInstance,
+            dottedNameToEntityName(tsInstance, ref.localValueName as string),
+            omitMetadata
+        ))
 }
 
 function createMixinChainExpression(
@@ -236,7 +237,12 @@ export function consumerBaseClassHeritage(
 // type lie — and it blocks a consumer's own `static mix` with a TS2417 override conflict
 // (same failure mode the `new` exclusion prevents; a mixin's own dependency statics already
 // exclude `mix` — see the metadata-base `Omit` in mixin-expand).
-export function createStaticsBag(tsInstance: TypeScript, entityName: ts.EntityName): ts.TypeNode {
+export function createStaticsBag(
+    tsInstance: TypeScript,
+    entityName: ts.EntityName,
+    // Also drop the `RuntimeMixinClass` marker symbols.
+    omitMetadata = false
+): ts.TypeNode {
     const factory = tsInstance.factory
 
     return factory.createTypeReferenceNode("Omit", [
@@ -244,7 +250,13 @@ export function createStaticsBag(tsInstance: TypeScript, entityName: ts.EntityNa
         factory.createUnionTypeNode([
             factory.createLiteralTypeNode(factory.createStringLiteral("prototype")),
             factory.createLiteralTypeNode(factory.createStringLiteral("new")),
-            factory.createLiteralTypeNode(factory.createStringLiteral("mix"))
+            factory.createLiteralTypeNode(factory.createStringLiteral("mix")),
+            ...(omitMetadata
+                ? [ factory.createTypeOperatorNode(
+                    tsInstance.SyntaxKind.KeyOfKeyword,
+                    factory.createTypeReferenceNode(runtimeMixinClassLocalName, undefined)
+                ) ]
+                : [])
         ])
     ])
 }

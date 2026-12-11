@@ -271,7 +271,8 @@ the mixin graph, so diamond-shaped graphs grow the arrays exponentially. Measure
 the `bench:compile` corpus (window 8, 1–3 deps), present since ≤0.0.10: source view ran out of
 memory from 40 mixins — the dependency bags of the `$base` cast
 (`Omit<ClassStatics<typeof Dep>, "mix">`) keep the symbol-keyed `RuntimeMixinClass` markers,
-which every layer re-intersects; with one user static per mixin BOTH planes blow up (40
+which every layer re-intersects (*superseded, kept for context:* the bags drop the markers
+since 2026-12 for plane parity — Construction invariant #11; the measurement predates it); with one user static per mixin BOTH planes blow up (40
 mixins: emit 35 s / 3.3 GB). The default tsserver bench sizes (10, 30) never showed it, and
 `bench:compile` measured the emit plane only, without statics. *(Superseded, kept for
 context: the bench now runs every compile row in both planes with peak memory, adds the
@@ -304,8 +305,18 @@ Effect: source view at 40/80/160 mixins OOM → ~3 / 3 / 5 s, the 160 base-chain
 35 s → 7 s. #63555 (`hasBaseType` memoization) was measured too: no effect on these shapes (the
 transitive-heritage workaround already avoids its trigger), and it is not patchable from a
 plugin anyway — a pure traversal with no data hook. Guard: `typescript-checker-patches.t.ts`
-(a depth-32 Fibonacci diamond in source view: patched < 400 MB; unpatched > 800 MB — when
-that second assertion fails, the pinned TypeScript has the fix and the module can go).
+(a depth-33 Fibonacci diamond with one user static per mixin, in source view: patched
+< 400 MB; unpatched > 800 MB — when that second assertion fails, the pinned TypeScript has
+the fix and the module can go).
+
+Since source view stopped inheriting the dependencies' markers (2026-12, Construction
+invariant #11), the markers no longer trigger the bug: unpatched source view without user
+statics checks the 40/80/160 `bench:compile` corpus in 2.6 / 3.3 / 6.5 s. User statics still
+do, in both planes — the 40-mixin statics row still runs out of memory unpatched, and the
+guard's diamond at depth 32 takes 0.77 GB (source view) / 0.89 GB (emit) unpatched against
+0.2 GB patched. *(Superseded, kept for context: the guard was a depth-32 diamond WITHOUT
+statics, which reached the bug only through the markers; after the strip it stayed at
+0.18 GB unpatched and the "still reaches the bug" assertion failed.)*
 
 ## Source-view invariants
 
@@ -671,7 +682,7 @@ Violating any of these produces confusing tsserver errors or crashes.
       superseded): a source-view mixin value carries NO `mix` member, so a banned use there is
       TS2339 + TS990012 while emit (whose value cast keeps `mix` for external consumers —
       `MixinClassValue` / the generic inline apply type) reports the ban alone; both planes
-      agree on TS990012. The dependency-statics `Omit<…, "mix">` in the source-view metadata
+      agree on TS990012. The dependency-statics `Omit<…, "mix" | …>` in the source-view metadata
       cast STAYS — inheriting a dependency's `mix` would be both a type lie and a hole in the
       ban. The current source view supplies its own `MixinApplyMember<__X$apply>` for structural
       comparison with published declarations. The separate callable interface defers its
@@ -1078,14 +1089,27 @@ instance type) has its own rules:
      required base's, and adds the stand-in only when there is no required base.
    - A transitive mixin publishes a bare `RuntimeMixinClass` to record that it has no
      declared `extends`. Downstream consumers recover the nominal constraint from the
-     published dependency chain as before. The emit **value cast** also carries a `[base]`
-     property typed by indexed access into the direct dependencies' markers, so the static
-     type reflects the inherited constraint even for a private required base. Keep these
-     symbols out of the internal factory's statics (TS4023/TS4025). A mapped `Pick` over
-     dependency metadata stacks through the chain and hits TS2589 on deep mixin graphs.
+     published dependency chain as before. The mixin's **own metadata** also carries a
+     `[base]` property typed by indexed access into the direct dependencies' markers, so the
+     static type reflects the inherited constraint even for a private required base. Both
+     planes build that metadata in ONE place (`createMixinMetadataTypes`: the emit value
+     cast, the source-view `$base` pair cast and the navigable fast path's `mixinStatics`),
+     and NEITHER inherits the dependencies' markers through its statics bags (`keyof
+     RuntimeMixinClass` is omitted from each): the emit factory must keep them out
+     (TS4023/TS4025), and an inherited marker would intersect the dependencies' bases into
+     the mixin's own `[base]`. A mapped `Pick` over dependency metadata stacks through the
+     chain and hits TS2589 on deep mixin graphs. Consumers still inherit the markers of
+     the mixins they apply, identically in both planes. Guard:
+     `mixin-static-required-base.t.ts` (exact `[base]` types in tsserver, `tsc --noEmit`,
+     emit and a `.d.ts` consumer).
      *Superseded (kept for context):* the bare marker alone let downstream transforms resolve
      the constraint but left the emitted static type at `AnyConstructor<object>`, causing
-     comparisons accepted by source view to fail in emit.
+     comparisons accepted by source view to fail in emit. The first fix restored `[base]`
+     on the emit value cast only, relying on source view to inherit the dependencies'
+     markers through the statics bags. For a mixin with its own `extends` that made the
+     planes disagree: `extends Sub implements P` (`P extends Root`) had `[base]:
+     AnyConstructor<Sub>` in emit and `AnyConstructor<Root> & AnyConstructor<Sub>` in
+     source view.
    - An IMPORTED dependency's non-package required base is located exactly as for a consumer —
      invariant #12. *(Superseded, kept for context: at the time this invariant landed that base
      was resolved through the dependency's own module only, a limit shared with the consumer
@@ -1561,8 +1585,9 @@ entity-name base** — plain, GENERIC, CONSTRUCTION and QUALIFIED (`ns.Base`) co
 **and a `@mixin` class's own required-base heritage** (`expandSourceViewMixinClass` takes the
 same `navigableConsumerBaseClassHeritage` fast path, skipping the `__X$base` pair: the
 required base + dependency instances ride in the construct signature — an intersection, so no
-`protocolInitialize` TS2320 mediation — and the mixin's `RuntimeMixinClass<...>` metadata
-joins the cast statics via the `extraStaticsTypes` parameter). The former gate to
+`protocolInitialize` TS2320 mediation — and the mixin's own metadata
+(`createMixinMetadataTypes`) joins the cast statics via the `mixinStatics` parameter, which
+also drops the dependencies' markers from their bags). The former gate to
 non-generic, non-construction, identifier-only bases is superseded (kept for context below);
 the trilemma exits:
 - **generic consumers**: TS2562 bans the consumer's type parameter only in the base

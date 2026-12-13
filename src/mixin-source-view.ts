@@ -362,7 +362,10 @@ export function expandSourceViewMixinClass(
             declaration,
             baseName,
             generatedHeritageRange,
-            generatedHeritageTypeRange
+            generatedHeritageTypeRange,
+            [],
+            true,
+            true
         ),
         mixinMembers
     )

@@ -26,7 +26,9 @@ import type { TypeScript } from "./util.js"
 //   the combined base: `RealBase & MixinA & MixinB`;
 // - pure textual unwraps that need no resolution: `typeof __X$class` → `typeof X`,
 //   `'__X$class'` → `'X'`, `ClassStatics<typeof R>` → `typeof R`; the collapsed `'typeof }'`
-//   resolves to the class's own base (`typeof R`).
+//   resolves to the class's own base (`typeof R`);
+// - the emit `'__X$base'` the checker prints for a class X without instance members of its
+//   own (it names such a class by its single base in relation errors) → `'X'`.
 //
 // CONSERVATIVE by construction: quoted-name replacement fires only on exact artifact forms
 // (`'__X$base'`, a `base class/type '…'` context for `'}'`, or the byte-exact combined
@@ -114,6 +116,23 @@ function rewriteDiagnostic<Diagnostic extends ts.Diagnostic>(
             // member, or a member access inside the mixin body, names it.
             .replace(/'__(\w+)\$class'/g, "'$1'")
             .replace(/ClassStatics<typeof (\w+)>/g, "typeof $1")
+            // A class without instance members of its own is printed as its single base in a
+            // relation error (`Property 'x' is missing in type '__Item$base'`), wherever the
+            // error is. Outside a `base class/type` context the emit `$base` of ANOTHER class
+            // can only come from that substitution, so it names that class. The enclosing
+            // class's own `$base` does so only when the class declares no instance members —
+            // otherwise the checker never substitutes it, and the mention is the base itself
+            // (resolved below). Source view parenthesizes the generated base reference, which
+            // turns the substitution off, so it prints the class name on its own.
+            // The only type arguments such a base can carry are the string-literal messages of
+            // a diagnosed heritage (`'__Bad$base<"Mixin required base mismatch…">'`, or cut
+            // off by the checker as `…...'`): a generic class has its type parameters among
+            // its members, so it is never substituted.
+            .replace(/(?<!base (?:class|type) )'__(\w+)\$base(?:<".*?(?:">|\.\.\.))?'/g, (match, className: string) => {
+                return resolution?.className !== className || !resolution.declaresInstanceMembers
+                    ? `'${className}'`
+                    : match
+            })
 
         if (resolution === undefined) {
             return out
@@ -190,16 +209,19 @@ function rewriteMessage(
 type SpanResolution = {
     // The class enclosing the span, by name and start — the key to its generated `$base`
     // render in the checked file.
-    className       : string | undefined,
-    classPosition   : number,
+    className               : string | undefined,
+    classPosition           : number,
+    // Whether the class declares instance members (type parameters included): the checker
+    // substitutes the single base for a class that declares none.
+    declaresInstanceMembers : boolean,
     // The layer that DECLARES the member at the span (a mixin, or a class up the real base
     // chain) — the honest name for the override family's "base class".
-    ownerName       : string | undefined,
-    realBaseName    : string | undefined,
+    ownerName               : string | undefined,
+    realBaseName            : string | undefined,
     // The user-level description of the combined base (`RealBase & MixinA & …`) — the
     // fallback when no layer declares the member, and the exact-match key for the
     // source-view intersection render.
-    combinedDisplay : string | undefined
+    combinedDisplay         : string | undefined
 }
 
 function resolveSpanContext(
@@ -241,8 +263,9 @@ function resolveSpanContext(
         )
 
     return {
-        className     : enclosingClass.name?.text,
-        classPosition : enclosingClass.pos,
+        className               : enclosingClass.name?.text,
+        classPosition           : enclosingClass.pos,
+        declaresInstanceMembers : declaresInstanceMembers(tsInstance, enclosingClass),
         ownerName,
         realBaseName,
         combinedDisplay
@@ -651,6 +674,16 @@ function dropExactDuplicates<Diagnostic extends ts.Diagnostic>(
         seen.add(key)
 
         return true
+    })
+}
+
+// Mirrors what the checker counts as the class symbol's own members: type parameters and every
+// non-static class element except a static block.
+function declaresInstanceMembers(tsInstance: TypeScript, declaration: ts.ClassDeclaration): boolean {
+    return (declaration.typeParameters?.length ?? 0) > 0 || declaration.members.some((member) => {
+        return !tsInstance.isClassStaticBlockDeclaration(member) &&
+            !tsInstance.isSemicolonClassElement(member) &&
+            !hasModifier(tsInstance, member, tsInstance.SyntaxKind.StaticKeyword)
     })
 }
 

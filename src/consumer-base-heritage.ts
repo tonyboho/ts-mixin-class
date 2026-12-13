@@ -437,6 +437,16 @@ function createConsumerBaseHeadType(
 // Shared by the consumer expansion and the mixin's own source-view heritage. The pinning
 // below maps the generated clause onto the source heritage ranges so source view stays
 // navigable; on emit the ranges are throwaway synthetic ones.
+//
+// `parenthesizeBase` (source view) writes the reference as `extends (<baseName>)`. A class
+// that declares no instance members of its own and extends a plain name is printed by the
+// checker as its BASE in relation errors (`class Item2 extends Plain {}` → "missing in type
+// 'Plain'"). For a consumer that base is the generated `$base`, whose collapsed name renders
+// as the gap character it sits on (`'}'`, `'5'`). A parenthesized base expression opts out
+// of that substitution — the checker only applies it to an identifier or property access —
+// while the class still resolves the same base. Emit keeps the plain name: there the
+// declaration output would change shape (`declare const Item_base`), so its `'__Item$base'`
+// render is rewritten at the diagnostics seam instead.
 export function consumerHeritageClauses(
     tsInstance: TypeScript,
     declaration: ts.ClassDeclaration,
@@ -444,7 +454,8 @@ export function consumerHeritageClauses(
     generatedRange: ts.TextRange,
     generatedTypeRange: ts.TextRange = generatedRange,
     extraTypeArguments: ts.TypeNode[] = [],
-    keepImplements = true
+    keepImplements = true,
+    parenthesizeBase = false
 ): ts.NodeArray<ts.HeritageClause> {
     const factory = tsInstance.factory
 
@@ -457,10 +468,11 @@ export function consumerHeritageClauses(
         ? [ ...ownTypeArguments, ...extraTypeArguments ]
         : undefined
 
-    const extendsType = preserveTextRange(
+    const baseReference = factory.createIdentifier(baseName)
+    const extendsType   = preserveTextRange(
         tsInstance,
         factory.createExpressionWithTypeArguments(
-            factory.createIdentifier(baseName),
+            parenthesizeBase ? factory.createParenthesizedExpression(baseReference) : baseReference,
             typeArguments
         ),
         generatedTypeRange
@@ -470,6 +482,8 @@ export function consumerHeritageClauses(
         const originalGeneratedTypeRange = generatedTypeRange as ts.ExpressionWithTypeArguments
 
         preserveTextRange(tsInstance, extendsType.expression, originalGeneratedTypeRange.expression)
+        // The parentheses and the name share one range: no gap a token scan could cross.
+        preserveTextRange(tsInstance, baseReference, originalGeneratedTypeRange.expression)
 
         if (extendsType.typeArguments !== undefined) {
             const generatedTypeArgumentRange = zeroWidthRange(originalGeneratedTypeRange.expression.end)

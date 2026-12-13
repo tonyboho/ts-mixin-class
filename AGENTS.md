@@ -1250,7 +1250,10 @@ the span against the ORIGINAL file (both planes carry original positions there) 
 class's mixin layers in C3 order over the REGISTRY (reusing `linearizationCache`), then the real
 base chain — the first DECLARING layer is the name in the message; no owner → the user-level
 combined display. `typeof __X$class`/`'__X$class'`/`ClassStatics<typeof R>` unwrap textually
-(the bare form names the factory's runtime class in TS2420 on a missing contract member). All quoted-name
+(the bare form names the factory's runtime class in TS2420 on a missing contract member). An emit
+`'__Y$base'` outside a `base class/type` context is the checker's substitution of a member-less
+class Y by its base and becomes `'Y'` (see Current gaps → Resolved; source view avoids the
+substitution with a parenthesized heritage). All quoted-name
 replacements are exact-keyed and fire only when a replacement resolved. TS2416 fires TWICE by
 construction (the user's `implements` reference + the generated heritage); the rewrite makes the
 artifact twin byte-identical and an exact-duplicate pass drops it — do not "fix" the double
@@ -1706,19 +1709,39 @@ Compiler reports heritage base-name errors at the *real* name, so emit is the co
 Guard: `tsserver-base-navigation.t.ts` "navigation on a base type in an extends clause reaches the base
 class". `stress-references` tolerates the residual empties; every *other* empty fails.
 
-### A member-less consumer is named by its generated base in assignability messages
-
-Plain TypeScript prints a derived class that declares no members of its own by its BASE in a
-relation error (`class Item2 extends Plain {}` → TS2741 "…missing in type 'Plain'…"). A
-consumer's base is the generated `$base`, so the message names `'__Item$base'` in emit and
-the collapsed gap render (`'}'`, `'5'`, …) in source view, instead of the class. Both planes
-report the error at the same place; only the name is wrong. The name rewrite does not cover
-it: the gate admits single-character renders only in `base class/type` contexts (a bare
-`'5'` can be a literal type), and the span sits on the use site, not on the class, so
-resolving the consumer needs the checked type at the span. Found 2026-12 with the contract
-use-site errors (TS2741/TS2345); pre-existing for every such relation error.
-
 ### Resolved
+
+- **A member-less consumer was named by its generated base in relation errors** — closed
+  2026-12. The checker substitutes a class that declares no instance members of its own (type
+  parameters count as members) by its single base (`getSingleBaseForNonAugmentingSubtype`),
+  but only when the heritage expression is an identifier or a property access. Each plane
+  closes it its own way:
+  - **Source view** writes the generated reference as `extends (__Item$base)`
+    (`consumerHeritageClauses`' `parenthesizeBase`, on the consumer `$base` paths and the
+    mixin's own pair path). The class resolves the same base, the substitution is off, and
+    the checker prints the class. The parentheses share the name's range, so no token gap is
+    scanned (invariant #5); the navigable fast path already extends a parenthesized cast.
+  - **Emit** keeps the bare name: a parenthesized heritage changes declaration output
+    (`declare const Item_base: typeof __Item$base`). The name rewrite turns `'__Y$base'`
+    (with or without the string-literal type arguments of a diagnosed heritage) into `'Y'`
+    outside a `base class/type` context — for any class other than the one enclosing the
+    span, and for that class only when it declares no instance members (otherwise the checker
+    never substitutes it and the mention is its real base, resolved as before).
+  Guard: the member-less test in `diagnostic-base-names.t.ts` (module level, another class's
+  method, the class's own static block and TS2420, a diagnosed consumer; both planes
+  line-identical). *Superseded entry (kept for context):* "Plain TypeScript prints a derived
+  class that declares no members of its own by its BASE in a relation error (`class Item2
+  extends Plain {}` → TS2741 "…missing in type 'Plain'…"). A consumer's base is the generated
+  `$base`, so the message names `'__Item$base'` in emit and the collapsed gap render (`'}'`,
+  `'5'`, …) in source view, instead of the class. Both planes report the error at the same
+  place; only the name is wrong. The name rewrite does not cover it: the gate admits
+  single-character renders only in `base class/type` contexts (a bare `'5'` can be a literal
+  type), and the span sits on the use site, not on the class, so resolving the consumer needs
+  the checked type at the span. Found 2026-12 with the contract use-site errors
+  (TS2741/TS2345); pre-existing for every such relation error." The obstacle it named holds
+  for a TEXTUAL fix in source view; the structural one sidesteps it. Naming the class (not the
+  combined base, as plain TS would for `class Item2 extends Plain {}`) is deliberate: the
+  base is generated, the user never wrote it.
 
 - **Downstream-consumer contract coverage (emit under-reported)** — closed 2026-12: the emitted
   instance interface no longer extends plain contracts ("Emit-path implements conformance").

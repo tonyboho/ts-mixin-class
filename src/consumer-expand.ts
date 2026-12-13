@@ -537,7 +537,8 @@ export function expandConsumerClass(
             expansion.generatedHeritageRange,
             expansion.generatedHeritageTypeRange,
             consumerValidations.map((validation) => validation.typeArgument),
-            !options.sourceView || expansion.originalExtendsClause !== undefined || expansion.keepsSourceImplements
+            !options.sourceView || expansion.originalExtendsClause !== undefined || expansion.keepsSourceImplements,
+            options.sourceView
         ),
         updatedConsumerMembers
     )
@@ -774,7 +775,10 @@ function expandConsumerClassWithUnsupportedBaseDiagnostic(
             declaration,
             baseName,
             generatedHeritageRange,
-            generatedHeritageTypeRange
+            generatedHeritageTypeRange,
+            [],
+            true,
+            options.sourceView
         ),
         addSyntheticSuperCallToConstructors(
             tsInstance,
@@ -882,7 +886,10 @@ function expandConsumerClassWithLinearizationDiagnostic(
             declaration,
             baseName,
             generatedHeritageRange,
-            generatedHeritageTypeRange
+            generatedHeritageTypeRange,
+            [],
+            true,
+            options.sourceView
         ),
         addSyntheticSuperCallToConstructors(
             tsInstance,

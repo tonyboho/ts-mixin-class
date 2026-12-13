@@ -236,3 +236,100 @@ it("an error in a mixin's required-base type arguments is reported once, on its 
         t.notMatch(output, "Cannot find name '}'", `${label}: no collapsed-position render leaks`)
     }
 })
+
+// TypeScript prints a class that declares no instance members of its own as its single base in
+// relation errors. For a consumer that base is the generated one — `'__Item$base'` in emit, and
+// in source view the gap character the collapsed base sits on (`'}'` after a block, `'5'` after
+// `const x = 15`). Both planes must print the class itself, wherever the error is reported:
+// at module level, inside another consumer's member, inside the class's own static block, in
+// the class's own TS2420, and for a consumer whose heritage is already diagnosed.
+const memberlessConsumers = trimIndent(`
+    import { mixin } from "ts-mixin-class"
+
+    export interface Describable {
+        id: string
+        describe(): string
+    }
+
+    export class Plain {
+        value: number = 1
+    }
+
+    export class Root {
+        root: boolean = true
+    }
+
+    @mixin()
+    export class Named {
+        id: string = "n"
+    }
+
+    @mixin()
+    export class NeedsRoot extends Root {}
+
+    export class Item implements Named {}
+
+    const x = 15
+
+    export class AfterConst implements Named {}
+    export class Explicit extends Plain implements Named {}
+    export class Impl implements Named, Describable {}
+
+    export class SelfRef implements Named {
+        static {
+            const own: Describable = new SelfRef()
+            void own
+        }
+    }
+
+    export class Host implements Named {
+        run(): void {
+            const other: Describable = new Item()
+            const self: Describable = new Host()
+            void [ other, self ]
+        }
+    }
+
+    export class Bad extends Plain implements NeedsRoot {}
+
+    export const item: Describable = new Item()
+    export const afterConst: Describable = new AfterConst()
+    export const explicit: Describable = new Explicit()
+    export const bad: Describable = new Bad()
+    void x
+`)
+
+it("a consumer without members of its own is named by itself in relation errors", async (t: Test) => {
+    const { emit, sourceView } = await buildBothPlanes(memberlessConsumers)
+    const relationLines        = (result: CommandResult): string[] => {
+        return result.stdout.split("\n").filter((line) => /TS2741|TS2739|TS2420|^ {2}Property/.test(line))
+    }
+
+    for (const [ label, result ] of [ [ "emit", emit ], [ "source view", sourceView ] ] as const) {
+        const output = commandOutput(result)
+
+        t.ne(result.exitCode, 0, `${label}: the contract is not satisfied`)
+
+        for (const [ line, name ] of [
+            [ 49, "Item" ], [ 50, "AfterConst" ], [ 51, "Explicit" ], [ 41, "Item" ], [ 42, "Host" ], [ 34, "SelfRef" ]
+        ] as const) {
+            t.match(
+                output,
+                `source.ts(${line},`,
+                `${label}: the error on line ${line} is reported`
+            )
+            t.match(
+                output,
+                new RegExp(`source\\.ts\\(${line},\\d+\\): error TS2741: Property 'describe' is missing in type '${name}' `),
+                `${label}: line ${line} names '${name}'.\n${output}`
+            )
+        }
+
+        t.match(output, "Property 'describe' is missing in type 'Impl' but required", `${label}: TS2420 names the class`)
+        t.match(output, "Type 'Bad' is missing the following properties", `${label}: a diagnosed consumer names itself`)
+        t.notMatch(output, "$base", `${label}: no generated base name leaks`)
+        t.notMatch(output, /in type '.'|Type '.' is/, `${label}: no collapsed-position render leaks`)
+    }
+
+    t.isDeeply(relationLines(sourceView), relationLines(emit), "both planes print the same relation errors")
+})

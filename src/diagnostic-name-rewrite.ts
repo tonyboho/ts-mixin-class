@@ -25,8 +25,8 @@ import type { TypeScript } from "./util.js"
 // - with no owner (the member exists in no layer — TS4113), the user-level description of
 //   the combined base: `RealBase & MixinA & MixinB`;
 // - pure textual unwraps that need no resolution: `typeof __X$class` → `typeof X`,
-//   `ClassStatics<typeof R>` → `typeof R`; the collapsed `'typeof }'` resolves to the
-//   class's own base (`typeof R`).
+//   `'__X$class'` → `'X'`, `ClassStatics<typeof R>` → `typeof R`; the collapsed `'typeof }'`
+//   resolves to the class's own base (`typeof R`).
 //
 // CONSERVATIVE by construction: quoted-name replacement fires only on exact artifact forms
 // (`'__X$base'`, a `base class/type '…'` context for `'}'`, or the byte-exact combined
@@ -110,6 +110,9 @@ function rewriteDiagnostic<Diagnostic extends ts.Diagnostic>(
     const rewriteText = (text: string): string => {
         let out = text
             .replace(/typeof __(\w+)\$class\b/g, "typeof $1")
+            // The factory's runtime class IS the mixin's class — TS2420 on a missing contract
+            // member, or a member access inside the mixin body, names it.
+            .replace(/'__(\w+)\$class'/g, "'$1'")
             .replace(/ClassStatics<typeof (\w+)>/g, "typeof $1")
 
         if (resolution === undefined) {

@@ -104,6 +104,9 @@ it("emit (tsc) flags a non-generic mixin that does not satisfy its implements co
             classLine,
             `emit (tsc) should also flag the missing 'greet' member on line ${classLine}, not stay silent\n${commandOutput(emit)}`
         )
+        // The check runs on the factory's runtime class; the message names the mixin.
+        t.match(commandOutput(emit), "Class 'GreeterMixin' incorrectly implements interface 'Greeter'", "emit names the mixin")
+        t.notMatch(commandOutput(emit), "__GreeterMixin$class", "the generated class name stays out of the message")
     } finally {
         await fixture.dispose()
     }

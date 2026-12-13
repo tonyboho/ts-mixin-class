@@ -905,6 +905,13 @@ function eraseOwnTypeParameterReferences(
         names.has(name) ? tsInstance.factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword) : undefined)
 }
 
+// The emitted instance interface extends the required base and the applied MIXINS only.
+// A plain contract in `implements` is a check, as on any class: the factory's runtime class
+// carries the same `implements` clause (TS2420 on a missing member), while extending the
+// contract here would give the instance type members its body never declared — optional
+// ones on valid code, and a missing required one published in the `.d.ts` of a build that
+// failed. It would also put the contract where the declaration reader looks for the
+// required base.
 export function interfaceHeritageClauses(
     tsInstance: TypeScript,
     declaration: ts.ClassDeclaration,
@@ -913,7 +920,7 @@ export function interfaceHeritageClauses(
     const requiredBase = requiredBaseType(tsInstance, declaration)
     const types        = [
         ...(requiredBase === undefined ? [] : [ cloneExpressionWithTypeArguments(tsInstance, requiredBase) ]),
-        ...reduceTransitiveMixinHeritageTypes(tsInstance, context, implementsTypes(tsInstance, declaration))
+        ...reduceTransitiveMixinHeritageTypes(tsInstance, context, localMixinHeritageTypes(tsInstance, declaration, context))
     ]
 
     if (types.length === 0) {

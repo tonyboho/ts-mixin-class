@@ -143,3 +143,79 @@ it("emit (tsc) does NOT flag a mixin that does satisfy its implements contract",
         await fixture.dispose()
     }
 })
+
+// The contract is a CHECK, never a source of members — as on any class. Emit used to
+// extend the contract in the generated `interface X`, so the instance type carried members
+// the body never declared: optional contract members typechecked in `tsc` and failed in
+// the editor (valid code), and a missing required member was reported only on the mixin,
+// never where an instance is used as the contract.
+function diagnosticLines(result: CommandResult): string[] {
+    return [ ...commandOutput(result).matchAll(/source\.ts\((\d+),(\d+)\): error (TS\d+)/g) ]
+        .map((match) => `${match[1]}:${match[2]} ${match[3]}`)
+}
+
+const optionalContract = `import { mixin } from "ts-mixin-class"
+
+export interface Labeled {
+    id: string
+    label?: string
+    format?(): string
+}
+
+@mixin()
+export class Named implements Labeled {
+    id: string = "n"
+}
+
+export class Item implements Named {}
+
+export const asLabeled: Labeled = new Item()
+export const label: string | undefined = new Item().label
+export const formatted: string | undefined = new Item().format?.()
+`
+
+it("a contract's optional members do not become members of the mixin in either mode", async (t: Test) => {
+    const lines                  = optionalContract.split("\n")
+    const labelLine              = lines.findIndex((line) => line.includes("new Item().label")) + 1
+    const formatLine             = lines.findIndex((line) => line.includes("new Item().format")) + 1
+    const { emit, ide, fixture } = await runBoth(optionalContract)
+
+    try {
+        t.equal(
+            diagnosticLines(ide).map((line) => line.split(":")[0]),
+            [ String(labelLine), String(formatLine) ],
+            `source view rejects the undeclared optional members, like plain TypeScript\n${commandOutput(ide)}`
+        )
+        t.equal(diagnosticLines(emit), diagnosticLines(ide), `emit reports exactly the same\n${commandOutput(emit)}`)
+    } finally {
+        await fixture.dispose()
+    }
+})
+
+const missingAtUseSite = `import { mixin } from "ts-mixin-class"
+
+export interface Describable {
+    describe(): string
+}
+
+@mixin()
+export class Named implements Describable {
+    id: string = "n"
+}
+
+export class Item implements Named {}
+
+export const asDescribable: Describable = new Item()
+export const text: string = new Item().describe()
+`
+
+it("emit reports a missing contract member where the instance is used, like source view", async (t: Test) => {
+    const { emit, ide, fixture } = await runBoth(missingAtUseSite)
+
+    try {
+        t.equal(diagnosticLines(ide).length, 3, `source view: the mixin and both use sites\n${commandOutput(ide)}`)
+        t.equal(diagnosticLines(emit), diagnosticLines(ide), `emit reports the same lines and codes\n${commandOutput(emit)}`)
+    } finally {
+        await fixture.dispose()
+    }
+})

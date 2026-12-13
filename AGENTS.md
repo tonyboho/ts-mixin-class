@@ -1174,9 +1174,19 @@ instance type) has its own rules:
    - **Set at entry CREATION.** The barrel pass (`addReExportAliasKeys`) CLONES an entry for a
      barrel that forwards the config alias; anything assigned to the declaring entry afterwards
      never reaches the clone. That is exactly how a `.d.ts` mixin's `requiredBaseName` — only
-     discovered in the later dependency loop, as the first heritage name that is not a mixin —
+     discovered in the later dependency loop, as the heritage entry its marker names —
      went missing for every consumer importing the mixin through such a barrel; a post-pass now
      carries it over. `dependencies` survives only because the array is shared by reference.
+   - **A `.d.ts` mixin's base is the heritage entry its `RuntimeMixinClass<Base>` marker
+     names** (`Candidate.markerBaseName`); a bare marker means no base of its own. Any other
+     non-mixin heritage name is an `implements` contract, which emits before 0.0.20 published
+     in the same `interface … extends` list (see "Emit-path implements conformance").
+     *Superseded (kept for context):* the loop took the FIRST heritage name that is not a
+     mixin. For a mixin without `extends` that was its contract, and every consumer of the
+     published mixin failed in both planes with TS2693 (`'M$requiredBase' only refers to a
+     type`) — 0.0.19 included. The plan resolver already gated on the marker (`hasBase`), so
+     only the registry's name was wrong. Guard: `published-mixin-contract.t.ts` (current and
+     pre-0.0.20 `.d.ts` shapes).
    - **A reused binding of the consumer's own must be a VALUE import.** Source view names the base
      as a value in the generated heritage; a `import type { Base }` binding there is TS1361, so
      a type-only binding is skipped and the generated alias (a value import) is used instead.
@@ -1368,8 +1378,25 @@ top-level-alias forms could not express.
 **Position:** TS2420 on a class declaration is reported at its NAME; the synthetic name (and the
 declaration) are pinned to the mixin's source name (`preserveTextRange(…, declaration.name)`) so
 emit reports the **same TS2420 at the same line and column** as the IDE. Guards: `emit-contract-conformance.t.ts` (non-generic missing, generic
-missing, satisfied → no false positive) and the corpus parity sweep (33 seeds). The remaining
-downstream-*consumer* propagation is still open — see Current gaps.
+missing, satisfied → no false positive) and the corpus parity sweep (33 seeds).
+
+**The emitted instance interface extends the required base and the applied mixins only**
+(`interfaceHeritageClauses` filters `implements` through `localMixinHeritageTypes`) — a plain
+contract is a check, exactly as on a class, and source view already behaved so (its real class
+keeps `implements` as written). *Superseded (kept for context):* the interface extended EVERY
+`implements` entry, so the instance type inherited contract members the body never declared:
+- valid code diverged — an OPTIONAL contract member the mixin does not declare typechecked
+  through the instance in `tsc` and was TS2339 in the editor (and in plain TypeScript);
+- broken code was reported only on the mixin (TS2420), never at the use sites, and the `.d.ts`
+  that `tsc` still emits (`noEmitOnError` defaults to false) promised the missing member, so a
+  downstream package typechecked clean and threw at runtime;
+- the contract sat where the declaration reader looked for the required base (Construction
+  invariant #12).
+The old "downstream-consumer contract coverage" gap (below, Resolved) was this, not a deeper
+value-cast limitation: the interface was always built from the body's own members (mixin
+members must be public and annotated), the contract heritage was the only extra. Guards: the
+optional-member and use-site cases in `emit-contract-conformance.t.ts`,
+`published-mixin-contract.t.ts`.
 
 **`isolatedDeclarations` (gated factory return annotation).** Under the option (threaded into
 `TransformOptions.isolatedDeclarations` by the hosts) the factory gets an EXPLICIT return
@@ -1678,19 +1705,22 @@ Compiler reports heritage base-name errors at the *real* name, so emit is the co
 Guard: `tsserver-base-navigation.t.ts` "navigation on a base type in an extends clause reaches the base
 class". `stress-references` tolerates the residual empties; every *other* empty fails.
 
-### Downstream-consumer contract coverage (emit under-reports)
-
-A `@mixin` not satisfying its `implements` contract is now flagged by **both** paths on the mixin
-*declaration* (same TS2420; see "Emit-path implements conformance"). What still differs: a
-*consumer* using the mixin where the contract is expected sees the value's type — the generated
-`interface X` that *inherited* the contract members — so emit reports nothing at the use-site while
-source view flags it (TS2741). **Not** a `tsc`-green hole: the body is checked at the declaration,
-so a violation never compiles either way; the editor merely flags the use sites in addition. The
-parity sweep tolerates these source-view-only lines (`ideOnlyCoverageGaps`) — it only fails on
-emit-only lines. Closing it needs the value-cast instance type to be the real body type, not the
-inherited interface. Full breakdown: `stress-diagnostic-parity.t.ts` header (difference 1).
-
 ### Resolved
+
+- **Downstream-consumer contract coverage (emit under-reported)** — closed 2026-12: the emitted
+  instance interface no longer extends plain contracts ("Emit-path implements conformance").
+  *Superseded entry (kept for context):* "A `@mixin` not satisfying its `implements` contract
+  is now flagged by **both** paths on the mixin *declaration* (same TS2420). What still
+  differs: a *consumer* using the mixin where the contract is expected sees the value's type —
+  the generated `interface X` that *inherited* the contract members — so emit reports nothing
+  at the use-site while source view flags it (TS2741). **Not** a `tsc`-green hole: the body is
+  checked at the declaration, so a violation never compiles either way; the editor merely
+  flags the use sites in addition. The parity sweep tolerates these source-view-only lines
+  (`ideOnlyCoverageGaps`) — it only fails on emit-only lines. Closing it needs the value-cast
+  instance type to be the real body type, not the inherited interface." Two parts of that
+  were wrong: an optional contract member made it a `tsc`-green, editor-red divergence on
+  VALID code, and the fix needed no value-cast change. The parity sweep still tolerates
+  source-view-only lines for the other differences.
 
 - **Generic mixin forwarding its type parameter into a generic required base** — `@mixin() class
   M<T> extends Base<T>` used to fail in both paths: emit → `TS2304 Cannot find name 'T'`, source

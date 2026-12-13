@@ -171,14 +171,19 @@ export function buildMixinRegistry(
                 continue
             }
 
-            if (candidate.declarationHeritage && entry.requiredBaseName === undefined && !dependencyName.includes(".")) {
+            // Only the heritage entry the marker names is the base. Another non-mixin name is
+            // an `implements` contract, which emits before 0.0.20 published in the same
+            // `interface … extends` list (the base-less mixin's contract used to be taken for
+            // its base, failing every consumer with TS2693).
+            if (candidate.declarationHeritage && entry.requiredBaseName === undefined &&
+                dependencyName === candidate.markerBaseName) {
                 entry.requiredBaseName = dependencyName
             }
         }
     }
 
-    // A `.d.ts` mixin's required base is only discovered in the loop above (the first
-    // heritage name that is not a mixin) — AFTER the barrel pass cloned the entry for a
+    // A `.d.ts` mixin's required base is only discovered in the loop above (the heritage
+    // entry its marker names) — AFTER the barrel pass cloned the entry for a
     // barrel that forwards its config alias. The clone shares `dependencies` by reference
     // but copied `requiredBaseName` while it was still undefined: a consumer importing the
     // mixin through such a barrel saw NO required base at all. Carry the discovery over.
@@ -413,6 +418,9 @@ export type Candidate = {
     // `.d.ts` construction mixins only — see `RegisteredMixin.configRequiresArgument`.
     configRequiresArgument?   : boolean,
     declarationHeritage       : boolean,
+    // `.d.ts` mixins only: the required base the `RuntimeMixinClass<Base>` marker names, as
+    // written in that file. Undefined for a bare marker — the mixin declares no base.
+    markerBaseName?           : string,
     defaultExport             : boolean,
     // See `RegisteredMixin.configAliasAvailable` / `.generic` / `.configInventoryComplete`
     // / `.configMetaAvailable`.

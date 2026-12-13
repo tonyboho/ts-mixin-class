@@ -451,6 +451,7 @@ export function collectDeclarationFileMixinCandidates(
                     : undefined,
                 hasInstanceAccessor     : hasInstanceAccessor(tsInstance, instanceInterface?.members ?? []),
                 declarationHeritage     : true,
+                markerBaseName          : requiredBaseIdentifier?.text,
                 defaultExport,
                 configAliasAvailable    : declarationFileExportsConfigAlias(tsInstance, sourceFile, declaration.name.text),
                 generic                 : (instanceInterface?.typeParameters?.length ?? 0) > 0,

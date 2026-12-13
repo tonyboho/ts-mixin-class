@@ -330,11 +330,14 @@ it("keeps non-mixin implements entries on a mixin as type-only contracts", async
     `))
     const printed         = printSourceFile(ts, transformedFile)
 
+    // A contract is a check, as on any class: the factory's runtime class carries it, the
+    // instance interface does not inherit its members.
     t.match(
         printed,
-        "interface SourceMixin extends PlainContract",
-        "Generated mixin interface keeps the plain TypeScript contract"
+        "class __SourceMixin$class extends base implements PlainContract",
+        "The factory's runtime class is checked against the plain TypeScript contract"
     )
+    t.match(printed, "interface SourceMixin {", "The generated mixin interface does not extend the contract")
     t.match(
         printed,
         "__defineMixinClass__(\"SourceMixin\", __SourceMixin$mixin as unknown as __MixinFactory__, [])",

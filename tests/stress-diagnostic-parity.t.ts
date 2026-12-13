@@ -33,17 +33,15 @@ import { packageRoot } from "./util.js"
 // remapped back through the printer's source map to the real source position
 // (`printSourceFileWithMappings` + `wrapProgramDiagnostics` in `src/index.ts`; AGENTS.md
 // "Emit-path diagnostic remapping"). So the ONLY difference between the paths is *which*
-// diagnostics each reports — two real ones:
+// diagnostics each reports — two real ones (the first closed since):
 //
-//   1. Downstream-consumer contract coverage (emit UNDER-reports). A `@mixin` not
-//      satisfying its `implements` contract is flagged by both paths on the mixin
-//      *declaration* (same TS2420; AGENTS.md "Emit-path implements conformance"). But a
-//      *consumer* that uses the mixin where the contract is expected sees the generated
-//      `interface X` that *inherited* the contract members, so it structurally "has" them
-//      and emit reports nothing at the use-site, while source view flags it
-//      (TS2741 / TS2551 / TS2339). Not a `tsc`-green hole: the body is checked at the
-//      declaration (`class extends base implements Contract`), so a violation never
-//      compiles either way — the editor merely flags the use sites in addition.
+//   1. Downstream-consumer contract coverage — CLOSED (kept for context). A *consumer*
+//      that used the mixin where its contract is expected saw the generated `interface X`,
+//      which *inherited* the contract members, so emit reported nothing at the use-site
+//      while source view flagged it (TS2741 / TS2551 / TS2339). The interface no longer
+//      extends plain contracts (AGENTS.md "Emit-path implements conformance"), so both
+//      paths report the use sites. The tolerance below stays for difference 2 and other
+//      source-view-only lines.
 //
 //   2. Heritage-clause navigation (IDE mis-positions; AGENTS.md invariant #9). For a base
 //      name inside `extends` / `implements`, source view rewrites the clause to a generated
@@ -58,7 +56,8 @@ import { packageRoot } from "./util.js"
 // those two differences: diagnostics inside a heritage clause (difference 2); perturbing
 // base / mixin / interface names (cascades into heritage); `TS2578 Unused
 // '@ts-expect-error'` (flips whenever coverage differs); and source-view-only diagnostics
-// (difference 1 — tolerated, counted as `ideOnlyCoverageGaps`, not failed). What remains
+// (difference 1 when it was open — still tolerated, counted as `ideOnlyCoverageGaps`, not
+// failed). What remains
 // is strict: differing codes / counts at the *same* line are tolerated (benign semantic
 // divergence, e.g. TS2720 vs TS2420, or construction `.new(...)` argument typing), but a
 // line present in only one mode is a HARD failure — exactly the line drift this remap

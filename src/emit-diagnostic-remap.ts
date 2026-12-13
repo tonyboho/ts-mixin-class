@@ -2,6 +2,7 @@ import type * as ts from "typescript"
 
 import { isInheritedConstructionBrandDiagnostic } from "./construction-brand.js"
 import { removeDuplicateConfigKeyDiagnostics } from "./construction-config-diagnostics.js"
+import { applyCommentDirectives, clearCommentDirectives } from "./comment-directives.js"
 import { generatedStaticNewMarker } from "./construction-config.js"
 import { rewriteConstructionFactoryComparison } from "./construction-factory-diagnostics.js"
 import { adjustDecoratedStaticThisDiagnostics } from "./decorated-static-this.js"
@@ -95,6 +96,10 @@ export function attachDiagnosticRemap(
         originalSourceFile,
         mappings
     }
+
+    // The checker would apply the reprinted comments' `@ts-ignore` / `@ts-expect-error` to the
+    // printed lines; the seam applies the original file's directives instead.
+    clearCommentDirectives(printedSourceFile)
 }
 
 function diagnosticRemapOf(file: ts.SourceFile | undefined): DiagnosticRemap | undefined {
@@ -203,6 +208,18 @@ function remapDiagnostic<Diagnostic extends ts.Diagnostic | ts.DiagnosticRelated
     }
 }
 
+// A diagnostic the seam adds carries ORIGINAL offsets, like a remapped one: build info must not
+// hand them to the reprinted file after a restart.
+function markAddedDiagnostics(diagnostics: readonly ts.Diagnostic[], adjusted: ts.Diagnostic[]): ts.Diagnostic[] {
+    if (adjusted === diagnostics) {
+        return adjusted
+    }
+
+    const checked = new Set(diagnostics)
+
+    return adjusted.map((diagnostic) => checked.has(diagnostic) ? diagnostic : { ...diagnostic, [remappedDiagnostic]: true })
+}
+
 function remapDiagnostics<Diagnostic extends ts.Diagnostic>(
     tsInstance: TypeScript,
     diagnostics: readonly Diagnostic[]
@@ -306,8 +323,11 @@ export function wrapProgramDiagnostics(
 
         return rewriteNames(removeDuplicateConfigKeyDiagnostics(tsInstance, relocated, remapDiagnostics(tsInstance, relocated)))
     }
-    const withNative = (diagnostics: ts.Diagnostic[], sourceFile: ts.SourceFile | undefined): ts.Diagnostic[] => {
+    const withNative     = (diagnostics: ts.Diagnostic[], sourceFile: ts.SourceFile | undefined): ts.Diagnostic[] => {
         return appendNativeDiagnostics(tsInstance, originalProgram, nativeDiagnostics, diagnostics, sourceFile)
+    }
+    const checkedFilesOf = (sourceFile: ts.SourceFile | undefined): readonly ts.SourceFile[] => {
+        return sourceFile === undefined ? program.getSourceFiles() : [ sourceFile ]
     }
     // TS2816 on a `@mixin` class depends on its decorators, not on the plane — see
     // `decorated-static-this.ts`. Applied to the checker's per-file half only, so the builder
@@ -317,21 +337,40 @@ export function wrapProgramDiagnostics(
             tsInstance,
             diagnostics,
             program,
-            sourceFile === undefined ? program.getSourceFiles() : [ sourceFile ],
+            checkedFilesOf(sourceFile),
             originalProgram,
             options,
             sourceView
         )
 
-        if (sourceView || adjusted === diagnostics) {
-            return adjusted
+        return sourceView ? adjusted : markAddedDiagnostics(diagnostics, adjusted)
+    }
+    // A reprinted file's diagnostics get the ORIGINAL file's `@ts-ignore` / `@ts-expect-error`
+    // (see `comment-directives.ts`), once everything of that half is in place. Source view
+    // checks the original text itself: nothing is reprinted, so nothing applies here.
+    const applyDirectives = (
+        diagnostics: ts.Diagnostic[],
+        sourceFile: ts.SourceFile | undefined,
+        reportUnused: boolean
+    ): ts.Diagnostic[] => {
+        if (compilerOptions.noCheck === true) {
+            return diagnostics
         }
 
-        // An added emit diagnostic carries ORIGINAL offsets, like a remapped one: build info
-        // must not hand them to the reprinted file after a restart.
-        const checked = new Set(diagnostics)
+        let applied = diagnostics
 
-        return adjusted.map((diagnostic) => checked.has(diagnostic) ? diagnostic : { ...diagnostic, [remappedDiagnostic]: true })
+        for (const checkedFile of checkedFilesOf(sourceFile)) {
+            const originalFile = diagnosticRemapOf(checkedFile)?.originalSourceFile
+
+            // `// @ts-nocheck` turns checking off for the file, directives included.
+            if (originalFile !== undefined &&
+                (originalFile as ts.SourceFile & { checkJsDirective?: { enabled: boolean } }).checkJsDirective?.enabled !== false
+            ) {
+                applied = applyCommentDirectives(tsInstance, checkedFile, originalFile, applied, reportUnused)
+            }
+        }
+
+        return markAddedDiagnostics(diagnostics, applied)
     }
 
     const builderProgram             = program as BuilderDiagnosticProgram
@@ -340,22 +379,26 @@ export function wrapProgramDiagnostics(
 
     if (getBindAndCheckDiagnostics !== undefined && getProgramDiagnostics !== undefined) {
         builderProgram.getBindAndCheckDiagnostics = (sourceFile, cancellationToken) =>
-            adjustStaticThis(processSemantic(getBindAndCheckDiagnostics(sourceFile, cancellationToken)), sourceFile)
+            applyDirectives(adjustStaticThis(processSemantic(getBindAndCheckDiagnostics(sourceFile, cancellationToken)), sourceFile), sourceFile, true)
         // Native diagnostics are recomputed by the transformer for each program.
         // Keep them out of the builder's binder/checker diagnostic cache.
         builderProgram.getProgramDiagnostics = (sourceFile) =>
-            withNative(processSemantic(getProgramDiagnostics(sourceFile)), sourceFile)
+            withNative(applyDirectives(processSemantic(getProgramDiagnostics(sourceFile)), sourceFile, false), sourceFile)
 
         if (compilerOptions.incremental || compilerOptions.composite) {
             preserveBuildInfoDiagnosticCoordinates(builderProgram)
         }
     }
 
-    program.getSyntacticDiagnostics   = (sourceFile, cancellationToken) => {
+    program.getSyntacticDiagnostics = (sourceFile, cancellationToken) => {
         return remapDiagnostics(tsInstance, originalGetSyntactic(sourceFile, cancellationToken))
     }
-    program.getSemanticDiagnostics    = (sourceFile, cancellationToken) => {
-        return withNative(adjustStaticThis(processSemantic(originalGetSemantic(sourceFile, cancellationToken)), sourceFile), sourceFile)
+    program.getSemanticDiagnostics  = (sourceFile, cancellationToken) => {
+        // Both halves at once: an `@ts-expect-error` used only by a program diagnostic is not
+        // reported as unused here, as it would be by the checker.
+        const semantic = adjustStaticThis(processSemantic(originalGetSemantic(sourceFile, cancellationToken)), sourceFile)
+
+        return withNative(applyDirectives(semantic, sourceFile, true), sourceFile)
     }
     program.getDeclarationDiagnostics = (sourceFile, cancellationToken) => {
         return rewriteNames(remapDiagnostics(tsInstance, relocate(originalGetDeclaration(sourceFile, cancellationToken))))

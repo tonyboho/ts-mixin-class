@@ -1,4 +1,12 @@
 import type * as ts from "typescript"
+import {
+    commentDirectivesOf,
+    coveringDirective,
+    expectErrorDirective,
+    unusedExpectErrorCode,
+    unusedExpectErrorText,
+    type CommentDirective
+} from "./comment-directives.js"
 import { collectMixinDecoratorImports, hasMixinDecorator, userClassDecorators } from "./decorators.js"
 import type { TransformOptions } from "./model.js"
 import { hasModifier, isDeclarationFileName } from "./util.js"
@@ -18,25 +26,14 @@ import type { TypeScript } from "./util.js"
 //   decorator can replace the class — and the error is added here, at the same `this`.
 //
 // Both corrections keep `@ts-ignore` / `@ts-expect-error` behaving as if the checker had
-// decided so itself. The added emit error is suppressed by a directive covering its line, and
-// the emit checker's "Unused '@ts-expect-error' directive" (TS2578) for that directive is
-// dropped (in source view the checker's own TS2816 uses it). A dropped source-view error has
-// already used the `@ts-expect-error` above it when the checker filtered its diagnostics; the
-// directive is reported as unused unless another of the checker's diagnostics uses it, as
-// emit does.
+// decided so itself. The added emit error meets the original file's directives at the
+// diagnostics seam like every emit diagnostic (`comment-directives.ts`). A dropped source-view
+// error has already used the `@ts-expect-error` above it when the checker filtered its
+// diagnostics; the directive is reported as unused unless another of the checker's
+// diagnostics uses it, as emit does.
 
 const decoratedStaticThisCode = 2816
-const unusedExpectErrorCode   = 2578
 const decoratedStaticThisText = "Cannot use 'this' in a static property initializer of a decorated class."
-const unusedExpectErrorText   = "Unused '@ts-expect-error' directive."
-
-// Internal `ts.CommentDirectiveType.ExpectError`.
-const expectErrorDirective = 0
-
-type CommentDirective = {
-    range : ts.TextRange,
-    type  : number
-}
 
 type ThisSite = {
     start         : number,
@@ -158,91 +155,21 @@ function addMissingDiagnostics(
     file: ts.SourceFile,
     sites: readonly ThisSite[]
 ): ts.Diagnostic[] {
-    const added: ts.Diagnostic[] = []
-    const usedExpectations       = new Set<number>()
-    const directives             = commentDirectivesOf(file)
-    const reported               = new Set(diagnostics.flatMap((diagnostic) => {
+    const reported = new Set(diagnostics.flatMap((diagnostic) => {
         return diagnostic.code === decoratedStaticThisCode && diagnostic.file?.fileName === file.fileName
             ? [ diagnostic.start ]
             : []
     }))
-
-    for (const site of sites) {
-        if (!site.userDecorated || reported.has(site.start)) {
-            continue
-        }
-
-        const directive = coveringDirective(tsInstance, file, directives, site.start)
-
-        if (directive !== undefined) {
-            if (directive.type === expectErrorDirective) {
-                usedExpectations.add(directive.range.pos)
-            }
-
-            continue
-        }
-
-        added.push({
-            category    : tsInstance.DiagnosticCategory.Error,
-            code        : decoratedStaticThisCode,
-            file,
-            start       : site.start,
-            length      : "this".length,
-            messageText : decoratedStaticThisText
-        })
-    }
-
-    if (added.length === 0 && usedExpectations.size === 0) {
-        return diagnostics
-    }
-
-    const kept = diagnostics.filter((diagnostic) => {
-        return diagnostic.code !== unusedExpectErrorCode ||
-            diagnostic.file?.fileName !== file.fileName ||
-            diagnostic.start === undefined ||
-            !usedExpectations.has(diagnostic.start)
-    })
-
-    return [ ...kept, ...added ]
-}
-
-// Internal `SourceFile.commentDirectives`, recorded by the scanner.
-function commentDirectivesOf(file: ts.SourceFile): readonly CommentDirective[] {
-    return (file as ts.SourceFile & { commentDirectives?: CommentDirective[] }).commentDirectives ?? []
-}
-
-// The checker's rule (`markPrecedingCommentDirectiveLine`): the directive must end on a line
-// above the diagnostic, separated from it only by blank or `//` comment lines.
-function coveringDirective(
-    tsInstance: TypeScript,
-    file: ts.SourceFile,
-    directives: readonly CommentDirective[],
-    position: number
-): CommentDirective | undefined {
-    if (directives.length === 0) {
-        return undefined
-    }
-
-    const lineStarts = file.getLineStarts()
-    const byLine     = new Map(directives.map((directive) => {
-        return [ tsInstance.getLineAndCharacterOfPosition(file, directive.range.end).line, directive ]
+    const added    = sites.filter((site) => site.userDecorated && !reported.has(site.start)).map((site): ts.Diagnostic => ({
+        category    : tsInstance.DiagnosticCategory.Error,
+        code        : decoratedStaticThisCode,
+        file,
+        start       : site.start,
+        length      : "this".length,
+        messageText : decoratedStaticThisText
     }))
 
-    for (let line = tsInstance.getLineAndCharacterOfPosition(file, position).line - 1; line >= 0; line--) {
-        const directive = byLine.get(line)
-
-        if (directive !== undefined) {
-            return directive
-        }
-
-        const lineText = file.text.slice(lineStarts[line], lineStarts[line + 1]).trim()
-
-        if (lineText !== "" && !/^\/\/.*$/.test(lineText)) {
-            return undefined
-        }
-    }
-
-    return undefined
+    return added.length === 0 ? diagnostics : [ ...diagnostics, ...added ]
 }
 
 // Every `this` whose checker container is a static property initializer of a `@mixin` class,

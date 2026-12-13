@@ -1240,6 +1240,34 @@ checked tree, so an entry with remapped locations is recorded as needing a reche
 **Superseded (kept for context):** wrapping only the public semantic getter worked for one-shot
 and editor checks, but let watch report raw checker messages and reprinted positions.
 
+**Comment directives at the same seam** (`comment-directives.ts`). The checker applies
+`@ts-ignore` / `@ts-expect-error` by LINE in the text it checks, and the reprint moves, drops and
+COPIES comments. A directive between `@mixin()` and the class, above a one-line `@mixin() class`
+or trailing the decorator no longer preceded the error line, so `tsc` reported what the editor
+suppressed. A dropped directive was never reported as unused. A member's leading comment is also
+printed above the member's clone in the generated interface: when the member's error is in its
+initializer, that copy covers nothing and `tsc` reported a false TS2578. So
+`attachDiagnosticRemap` CLEARS the reprinted file's `commentDirectives` (internal, from the
+scanner). The seam then applies the ORIGINAL file's directives to the remapped diagnostics with
+the checker's own rule (`getMergedBindAndCheckDiagnostics` / `markPrecedingCommentDirectiveLine`):
+covered diagnostics are dropped, and in the bind-and-check half an unused `@ts-expect-error`
+becomes TS2578 at the directive. Native diagnostics stay unsuppressible, as in source view. Rules
+that ride on it:
+- **Last step of each half, emit only.** It runs after TS2816 is added, so the added error meets
+  directives like any other. Source view is never reprinted and has no remap, so the pass is a
+  no-op there. TS itself applies the original directives there.
+- **Skipped under `noCheck` and `// @ts-nocheck`**, where the checker returns nothing and
+  directive processing never runs. A synthesized TS2578 would be an error out of nothing.
+- **Diagnostics left on the reprinted file** (an unmappable generated line) are not covered.
+  Their coordinates are the printed text's.
+- **Added diagnostics are marked like remapped ones** (`markAddedDiagnostics`), so `.tsbuildinfo`
+  rechecks the file on restart instead of reattaching original offsets to the reprint.
+- The non-builder `getSemanticDiagnostics` sees both halves at once. An `@ts-expect-error` used
+  ONLY by a program diagnostic is therefore not reported as unused there, though the checker
+  would report it.
+Guard: `emit-comment-directives.t.ts` (every header placement, a member directive over an
+initializer error, an unused directive; `--noEmit`, emit, `--incremental` and its restart).
+
 **Name rewrite at the same seam** (`diagnostic-name-rewrite.ts`): checker messages that embed a
 base-class NAME show generated artifacts after the transform — `'__X$base'` on emit; in source
 view the collapsed `$base` range renders as `'}'`/`'typeof }'` or the metadata-cast intersection
@@ -1523,11 +1551,13 @@ error carries ORIGINAL offsets, so it is marked like a remapped diagnostic: `.ts
 records its file as needing a recheck instead of handing those offsets to the reprinted file on
 restart (it landed on `(1,210)` before the mark). Directives keep
 their checker semantics in both directions (the scanner's internal `commentDirectives`, the
-checker's `markPrecedingCommentDirectiveLine` walk): an added emit error is suppressed by a
-covering `@ts-ignore`/`@ts-expect-error` and the emit checker's TS2578 for that directive is
-dropped; a dropped source-view error had already used its `@ts-expect-error`, so the directive
+checker's `markPrecedingCommentDirectiveLine` walk). The added emit error goes through the seam's
+directive pass like every emit diagnostic ("Comment directives at the same seam"). A dropped
+source-view error had already used its `@ts-expect-error`, so the directive
 is reported as TS2578 unless another of the checker's raw diagnostics (internal
-`TypeChecker.getDiagnostics`, before directive filtering) uses it. Guards:
+`TypeChecker.getDiagnostics`, before directive filtering) uses it. *(Superseded, kept for
+context: before the general pass, this module applied directives to its added emit error itself
+and dropped the emit checker's TS2578 for a directive that covered it.)* Guards:
 `decorated-static-this.t.ts` (both planes, `--incremental` and its restart, tsserver), and the `title`
 initializer in the `mixin-static-getter-receiver.ts` corpus fixture (built legacy).
 *Superseded (kept for context):* "Known plane difference (pre-existing, not this rewrite):

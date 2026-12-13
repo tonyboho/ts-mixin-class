@@ -4,6 +4,7 @@ import { isInheritedConstructionBrandDiagnostic } from "./construction-brand.js"
 import { removeDuplicateConfigKeyDiagnostics } from "./construction-config-diagnostics.js"
 import { generatedStaticNewMarker } from "./construction-config.js"
 import { rewriteConstructionFactoryComparison } from "./construction-factory-diagnostics.js"
+import { adjustDecoratedStaticThisDiagnostics } from "./decorated-static-this.js"
 import { rewriteGeneratedNameDiagnostics } from "./diagnostic-name-rewrite.js"
 import { relocateCarrierDiagnostics } from "./diagnostic-carrier.js"
 import { relocateGeneratedBaseDiagnostics, removeDuplicateApplyDiagnostics } from "./generated-base-diagnostics.js"
@@ -263,7 +264,10 @@ export function wrapProgramDiagnostics(
     nativeDiagnostics: NativeMixinDiagnostic[],
     crossFile: CrossFileContext | undefined,
     options: TransformOptions,
-    compilerHost: ts.CompilerHost
+    compilerHost: ts.CompilerHost,
+    // The plane the program was transformed for: the position-preserving source view
+    // (`--noEmit`, the editor) or the reprinted emit tree.
+    sourceView: boolean
 ): ts.Program {
     const originalGetSyntactic   = program.getSyntacticDiagnostics.bind(program)
     const originalGetSemantic    = program.getSemanticDiagnostics.bind(program)
@@ -305,6 +309,30 @@ export function wrapProgramDiagnostics(
     const withNative = (diagnostics: ts.Diagnostic[], sourceFile: ts.SourceFile | undefined): ts.Diagnostic[] => {
         return appendNativeDiagnostics(tsInstance, originalProgram, nativeDiagnostics, diagnostics, sourceFile)
     }
+    // TS2816 on a `@mixin` class depends on its decorators, not on the plane — see
+    // `decorated-static-this.ts`. Applied to the checker's per-file half only, so the builder
+    // path (which asks for the program half separately) never adds the error twice.
+    const adjustStaticThis = (diagnostics: ts.Diagnostic[], sourceFile: ts.SourceFile | undefined): ts.Diagnostic[] => {
+        const adjusted = adjustDecoratedStaticThisDiagnostics(
+            tsInstance,
+            diagnostics,
+            program,
+            sourceFile === undefined ? program.getSourceFiles() : [ sourceFile ],
+            originalProgram,
+            options,
+            sourceView
+        )
+
+        if (sourceView || adjusted === diagnostics) {
+            return adjusted
+        }
+
+        // An added emit diagnostic carries ORIGINAL offsets, like a remapped one: build info
+        // must not hand them to the reprinted file after a restart.
+        const checked = new Set(diagnostics)
+
+        return adjusted.map((diagnostic) => checked.has(diagnostic) ? diagnostic : { ...diagnostic, [remappedDiagnostic]: true })
+    }
 
     const builderProgram             = program as BuilderDiagnosticProgram
     const getBindAndCheckDiagnostics = builderProgram.getBindAndCheckDiagnostics?.bind(program)
@@ -312,7 +340,7 @@ export function wrapProgramDiagnostics(
 
     if (getBindAndCheckDiagnostics !== undefined && getProgramDiagnostics !== undefined) {
         builderProgram.getBindAndCheckDiagnostics = (sourceFile, cancellationToken) =>
-            processSemantic(getBindAndCheckDiagnostics(sourceFile, cancellationToken))
+            adjustStaticThis(processSemantic(getBindAndCheckDiagnostics(sourceFile, cancellationToken)), sourceFile)
         // Native diagnostics are recomputed by the transformer for each program.
         // Keep them out of the builder's binder/checker diagnostic cache.
         builderProgram.getProgramDiagnostics = (sourceFile) =>
@@ -327,7 +355,7 @@ export function wrapProgramDiagnostics(
         return remapDiagnostics(tsInstance, originalGetSyntactic(sourceFile, cancellationToken))
     }
     program.getSemanticDiagnostics    = (sourceFile, cancellationToken) => {
-        return withNative(processSemantic(originalGetSemantic(sourceFile, cancellationToken)), sourceFile)
+        return withNative(adjustStaticThis(processSemantic(originalGetSemantic(sourceFile, cancellationToken)), sourceFile), sourceFile)
     }
     program.getDeclarationDiagnostics = (sourceFile, cancellationToken) => {
         return rewriteNames(remapDiagnostics(tsInstance, relocate(originalGetDeclaration(sourceFile, cancellationToken))))

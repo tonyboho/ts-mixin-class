@@ -7,15 +7,16 @@ export class Meta extends Base {
 }
 
 // Every static context of a mixin receives the public constructor of the calling class:
-// the emit plane must type `this` there exactly as the source view's real class does. (A
-// static FIELD INITIALIZER is covered by `mixin-static-getter-this.t.ts` under standard
-// decorators only: this corpus is also built with `experimentalDecorators`, where the source
-// view rejects `this` there — TS2816 on the decorated class.)
+// the emit plane must type `this` there exactly as the source view's real class does. The
+// static FIELD INITIALIZER (`title`) is legal under `experimentalDecorators` too, which this
+// corpus is also built with: `@mixin()` replaces nothing, so it does not make the class
+// "decorated" for TS2816.
 @mixin()
 export class Row extends Base {
     value : number = 0
     static label : string | undefined = undefined
     static labelCopy : typeof this.label = undefined
+    static title : string = this.label ?? "row"
     static registered : Meta | undefined = undefined
 
     static get meta() : Meta {

@@ -1498,12 +1498,44 @@ JS gains the binding; behaviour is unchanged. A consequence on the ban side: `th
 `this["mix"]` in any static context of a `@mixin` is a program-local manual application —
 TS990012 in both planes (`staticReceiverMixinName`). *Superseded (kept for context): the first
 fix rewrote static GETTERS only; static methods, setters, blocks and field initializers kept
-the emit-only TS2322.* Known plane difference (pre-existing, not this rewrite): under
-`experimentalDecorators` the source view's real class carries `@mixin()`, so plain TS rejects
-`this` in a static FIELD INITIALIZER (TS2816, decorated class) while emit accepts it — the
-corpus (also built legacy) therefore keeps field initializers out; they are pinned under
-standard decorators in `mixin-static-getter-this.t.ts`. Guards: `mixin-static-getter-this.t.ts`,
-`manual-mix-ban.t.ts`, the `mixin-static-getter-receiver.ts` corpus fixture.
+the emit-only TS2322.* Guards: `mixin-static-getter-this.t.ts`, `manual-mix-ban.t.ts`, the
+`mixin-static-getter-receiver.ts` corpus fixture.
+
+**TS2816 under `experimentalDecorators` follows the USER decorators, not the plane**
+(`decorated-static-this.ts`, at the diagnostics seam). Plain TS rejects `this` in a static
+field initializer of a class with legacy decorators: a class decorator may replace the class,
+and the initializer still sees the original. Source view's real class carries `@mixin()`, so
+the checker reported it on every `@mixin`; emit's factory class carries no decorators, so it
+reported it on none. Now:
+- `@mixin()` alone — no error in either plane (it is removed and replaces nothing). Source
+  view drops the checker's TS2816 at those `this` sites.
+- a user class decorator besides it — TS2816 in both planes, as plain TS (the user decorator
+  is applied to the finished value after the initializer ran). Emit adds it at the same
+  `this`.
+The sites are found top-down in the ORIGINAL file, mirroring the checker's container rule
+(arrow functions keep the outer `this`; other function-likes and nested class MEMBERS start
+their own; a nested class expression's heritage does not) — no parent pointers needed. The
+plane comes from `resolveUsePrintedSourceFile` (passed to `wrapProgramDiagnostics`;
+`options.sourceView` is `false` at the seam in both planes). Applied to the per-file checker
+half only (`getSemanticDiagnostics`, the builder's `getBindAndCheckDiagnostics`), never to
+`getProgramDiagnostics`, or the builder path would add the emit error twice. An added emit
+error carries ORIGINAL offsets, so it is marked like a remapped diagnostic: `.tsbuildinfo` then
+records its file as needing a recheck instead of handing those offsets to the reprinted file on
+restart (it landed on `(1,210)` before the mark). Directives keep
+their checker semantics in both directions (the scanner's internal `commentDirectives`, the
+checker's `markPrecedingCommentDirectiveLine` walk): an added emit error is suppressed by a
+covering `@ts-ignore`/`@ts-expect-error` and the emit checker's TS2578 for that directive is
+dropped; a dropped source-view error had already used its `@ts-expect-error`, so the directive
+is reported as TS2578 unless another of the checker's raw diagnostics (internal
+`TypeChecker.getDiagnostics`, before directive filtering) uses it. Guards:
+`decorated-static-this.t.ts` (both planes, `--incremental` and its restart, tsserver), and the `title`
+initializer in the `mixin-static-getter-receiver.ts` corpus fixture (built legacy).
+*Superseded (kept for context):* "Known plane difference (pre-existing, not this rewrite):
+under `experimentalDecorators` the source view's real class carries `@mixin()`, so plain TS
+rejects `this` in a static FIELD INITIALIZER (TS2816, decorated class) while emit accepts it —
+the corpus (also built legacy) therefore keeps field initializers out; they are pinned under
+standard decorators in `mixin-static-getter-this.t.ts`." Removing `@mixin()` from the source
+view class is not an option: its text would strand in a trivia gap (invariant #5).
 
 ## Static member collisions (one rule, two carriers)
 

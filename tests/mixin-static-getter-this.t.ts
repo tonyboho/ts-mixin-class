@@ -24,6 +24,7 @@ const runtimeChecks = trimIndent(`
 
     class Child extends Row {}
     assert.equal(Row.meta.owner, Row)
+    assert.equal(Row.title, "row")
     assert.equal(Child.meta.owner, Child)
     assert.equal(Child.nested.owner, Child)
     assert.equal(Child.make().owner, Child)

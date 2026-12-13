@@ -7,7 +7,7 @@ import { buildConstructionBaseRegistry, buildMixinRegistry } from "./registry.js
 import { hasRuntimeModuleForDeclaration } from "./registry-declaration-file.js"
 import { buildRequiredBaseContext } from "./required-base-plan.js"
 import { createConstructorIndex } from "./mixin-instance-constructor.js"
-import { effectiveUseDefineForClassFields, resolveTransformOptions } from "./transform-options.js"
+import { effectiveUseDefineForClassFields, resolveTransformOptions, resolveUsePrintedSourceFile } from "./transform-options.js"
 import { installTypeScriptCheckerPatches } from "./typescript-checker-patches.js"
 
 export * from "./base.js"
@@ -111,6 +111,7 @@ export default function transformProgram(
         nativeDiagnostics,
         crossFile,
         options,
-        nextHost
+        nextHost,
+        !resolveUsePrintedSourceFile(config, compilerOptions)
     )
 }

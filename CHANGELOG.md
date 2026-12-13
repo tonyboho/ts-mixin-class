@@ -1,5 +1,33 @@
 # ts-mixin-class
 
+## 0.0.20 - 2026-12-13
+
+### Patch Changes
+
+- 75cf7f0: `tsc` and the editor report an unresolved computed config key once at its source reference.
+- e473c52: Use `ConstructorWithoutFactory<typeof Parent>` to register subclasses with their own required `.new(config)` keys and keep their exact factory types. The editor displays the factory name and type parameters in direct compatibility errors.
+- 6d2d5e6: A mixin imported both through a package re-export and from its own module is treated as one shared ancestor, so mixins built on it compose without applying it twice. Local generic mixins can satisfy constructor types published by another package, in the editor and in builds. Conflicting inherited getters are reported when emitting declarations.
+- e49fc0e: With `useDefineForClassFields` enabled, the editor and `tsc --noEmit` now accept a class that implements another `@mixin()` without a spurious TS2612 on its closing brace.
+- 4d913ae: With `isolatedDeclarations`, type-checking mixins that declare statics and share dependencies no longer slows down exponentially with the depth of the mixin graph (a graph 16 mixins deep took about 45 seconds and now takes about one).
+- b409b65: When a class with required factory config keys is passed or assigned to a construction class with an empty config, the type error explains which keys the factory requires.
+- 5487fca: Generic class registration can return a subclass of a construction class without declaring a constructor. TypeScript still reports TS2545 for incompatible user-written constructors.
+- aaa7cb0: Find All References on `this.constructor` works when a class combines mixins that each provide a typed constructor.
+- 9e025ea: Type errors about a class that applies mixins but declares no members of its own (for example TS2741 "Property 'x' is missing in type …") now name that class, instead of `'}'` or another stray character in the editor and a generated `__Name$base` in `tsc`.
+- abab1f6: `tsc` errors about a `@mixin` that does not satisfy an interface it implements (TS2420) now name the mixin instead of a generated class.
+- 1e5ade9: `// @ts-ignore` and `// @ts-expect-error` on a `@mixin` class now work in `tsc` as in the editor: between `@mixin()` and the class, above a one-line `@mixin() class`, or after the decorator. A `@ts-expect-error` over a mixin member with an error in its initializer is no longer reported as unused (TS2578), and an unused one at the class header is now reported.
+- 8287557: A `@mixin` no longer takes on the members of the interfaces it `implements`: as on any class, `implements` only checks the mixin. `tsc` now reports the same errors as the editor — a member of the interface that the mixin does not declare is TS2339 when used through the mixin, and a missing required member is also reported where the mixin is used as the interface.
+
+  A published mixin without a base of its own that implements an interface can now be applied; its consumers failed with TS2693. This also works with packages built by earlier versions.
+
+- cf48c9d: Mixin instances expose their class's public static members through `this.constructor`, including statics inherited from applied mixins. The constructor property is typed in the editor and emitted declarations.
+- f19ea6b: Builds preserve the instance type of a mixin class's `prototype`. Prototype methods retain their return types, and indexing by an arbitrary string requires a string index signature.
+- 6177bc7: With `experimentalDecorators`, `this` in a static field initializer of a `@mixin` class is no longer reported as TS2816 in the editor: `@mixin()` alone does not make the class decorated. A mixin that also carries a decorator of your own now gets TS2816 from `tsc` as well, as any decorated class does.
+- 791c7e0: Construction classes now have compatible constructor parameter types. Direct construction still reports an error that points to the static `.new()` factory.
+- 641e2f3: Static members of a `@mixin` class (getters, setters, methods, `static {}` blocks, field initializers and parameter defaults) can pass `this` where the class's static type is expected in builds with emit. An inherited static member receives the subclass that called it. `this.mix` inside a mixin's static member is reported as TS990012, like any other manual `.mix` of a mixin from the same program.
+- c18fb0c: Mixins with compatible static types can now be passed to a generic registration function when their required base comes through `implements`. The build and editor preserve the registered mixin's generic `.new()` type.
+- bb9b798: Large mixin graphs where mixins share dependencies (diamonds) no longer make `tsc --noEmit` and the editor run out of memory, and type-check much faster when mixins declare statics. The plugin works around TypeScript issue #63560 in the TypeScript it runs in; set `TS_MIXIN_DISABLE_TYPESCRIPT_PATCHES=1` to turn this off.
+- 75cf7f0: `tsc --watch` reports diagnostics at their original source locations and accepts generic subclasses that only inherit a construction class's generated constructor.
+
 ## 0.0.19 - 2026-11-16
 
 ### Patch Changes

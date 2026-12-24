@@ -1,6 +1,7 @@
 import type * as ts from "typescript"
 import { isNamedClassElement } from "./util.js"
 import { cloneNode, cloneOptionalNode, cloneOptionalNodeArray, hasModifier } from "./util.js"
+import { bodylessSignatureParameters } from "./signature-parameters.js"
 import { preserveTextRange, zeroWidthRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
 
@@ -143,7 +144,7 @@ export function buildInterfaceMembers(
                     cloneNode(tsInstance, member.name),
                     cloneOptionalNode(tsInstance, member.questionToken),
                     cloneOptionalNodeArray(tsInstance, member.typeParameters),
-                    member.parameters.map((parameter) => signatureParameter(tsInstance, parameter)),
+                    signatureParameters(tsInstance, member),
                     clonedTypeOrAny(tsInstance, member.type)
                 ),
                 interfaceMemberRange(member)
@@ -171,7 +172,7 @@ export function buildInterfaceMembers(
                     hasModifier(tsInstance, member, tsInstance.SyntaxKind.ReadonlyKeyword)
                         ? [ factory.createToken(tsInstance.SyntaxKind.ReadonlyKeyword) ]
                         : undefined,
-                    member.parameters.map((parameter) => signatureParameter(tsInstance, parameter)),
+                    signatureParameters(tsInstance, member),
                     cloneNode(tsInstance, member.type)
                 ),
                 interfaceMemberRange(member)
@@ -299,16 +300,14 @@ function accessorSignatures(
     if (setter !== undefined) {
         // A setter without its parameter is already invalid TS — the `any` fallback only keeps
         // a broken declaration from crashing the transform.
-        const parameter = setter.parameters[0] !== undefined
-            ? signatureParameter(tsInstance, setter.parameters[0])
-            : factory.createParameterDeclaration(
-                undefined,
-                undefined,
-                "value",
-                undefined,
-                factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword),
-                undefined
-            )
+        const parameter = signatureParameters(tsInstance, setter)[0] ?? factory.createParameterDeclaration(
+            undefined,
+            undefined,
+            "value",
+            undefined,
+            factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword),
+            undefined
+        )
 
         signatures.push(preserveTextRange(
             tsInstance,
@@ -367,25 +366,13 @@ function clonedTypeOrAny(
         tsInstance.factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
 }
 
-function signatureParameter(
+function signatureParameters(
     tsInstance: TypeScript,
-    parameter: ts.ParameterDeclaration
-): ts.ParameterDeclaration {
-    // A signature parameter with an initializer becomes optional.
-    return preserveTextRange(
-        tsInstance,
-        tsInstance.factory.createParameterDeclaration(
-            undefined,
-            cloneOptionalNode(tsInstance, parameter.dotDotDotToken),
-            cloneNode(tsInstance, parameter.name),
-            parameter.initializer === undefined
-                ? cloneOptionalNode(tsInstance, parameter.questionToken)
-                : tsInstance.factory.createToken(tsInstance.SyntaxKind.QuestionToken),
-            clonedTypeOrAny(tsInstance, parameter.type),
-            undefined
-        ),
-        parameterSignatureRange(parameter)
-    )
+    signature: ts.SignatureDeclaration
+): ts.ParameterDeclaration[] {
+    return bodylessSignatureParameters(tsInstance, signature, (node) => cloneNode(tsInstance, node))
+        .map((parameter, index) =>
+            preserveTextRange(tsInstance, parameter, parameterSignatureRange(signature.parameters[index])))
 }
 
 function interfaceMemberRange(member: ts.ClassElement): ts.TextRange {

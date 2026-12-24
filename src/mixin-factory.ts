@@ -37,6 +37,7 @@ import {
     localMixinRefs
 } from "./mixin-refs.js"
 import { reduceTransitiveMixinHeritageTypes } from "./transitive-heritage-workaround.js"
+import { bodylessSignatureParameters } from "./signature-parameters.js"
 import { bindsOwnThis, cloneNode, deepCloneNode, hasModifier, propertyNameText, stripVarianceAnnotations } from "./util.js"
 import { preserveTextRange } from "./text-range.js"
 import type { TypeScript } from "./util.js"
@@ -178,7 +179,7 @@ function createFactoryReturnType(
         : factory.createParenthesizedType(factory.createConstructorTypeNode(
             undefined,
             undefined,
-            factorySignatureParameters(tsInstance, ownConstructor.parameters),
+            factorySignatureParameters(tsInstance, ownConstructor),
             instanceType
         ))
     return intersectionOrSingle(tsInstance, [ head, ...factoryStaticTypes(tsInstance, declaration, context, "mapped") ])
@@ -229,33 +230,12 @@ function ownStaticMemberNames(tsInstance: TypeScript, declaration: ts.ClassDecla
     })
 }
 
-// A default before a required parameter accepts undefined but still occupies an argument.
 function factorySignatureParameters(
     tsInstance: TypeScript,
-    parameters: readonly ts.ParameterDeclaration[],
-    cloneType: (type: ts.TypeNode) => ts.TypeNode = (type) => deepCloneNode(tsInstance, type)
+    signature: ts.SignatureDeclaration,
+    cloneType?: (type: ts.TypeNode) => ts.TypeNode
 ): ts.ParameterDeclaration[] {
-    const factory       = tsInstance.factory
-    const requiredCount = parameters.reduce(
-        (count, param, i) =>
-            param.initializer || param.questionToken || param.dotDotDotToken ? count : i + 1,
-        0
-    )
-
-    return parameters.map((param, i) => {
-        const type      = param.type === undefined
-            ? factory.createKeywordTypeNode(tsInstance.SyntaxKind.AnyKeyword)
-            : cloneType(param.type)
-        const defaulted = param.initializer !== undefined
-
-        return factory.createParameterDeclaration(
-            undefined,
-            param.dotDotDotToken === undefined ? undefined : deepCloneNode(tsInstance, param.dotDotDotToken),
-            deepCloneNode(tsInstance, param.name),
-            param.questionToken || (defaulted && i >= requiredCount) ? factory.createToken(tsInstance.SyntaxKind.QuestionToken) : undefined,
-            defaulted && i < requiredCount ? factory.createUnionTypeNode([ type, factory.createKeywordTypeNode(tsInstance.SyntaxKind.UndefinedKeyword) ]) : type
-        )
-    })
+    return bodylessSignatureParameters(tsInstance, signature, (node) => deepCloneNode(tsInstance, node), cloneType)
 }
 
 // Clones a static member's annotation for a TYPE context. Inside the class body a static
@@ -394,7 +374,7 @@ function createFactoryStaticsLiteral(
                 memberName(member.name),
                 member.questionToken === undefined ? undefined : deepCloneNode(tsInstance, member.questionToken),
                 member.typeParameters?.map((typeParameter) => deepCloneNode(tsInstance, typeParameter)),
-                factorySignatureParameters(tsInstance, member.parameters, staticType),
+                factorySignatureParameters(tsInstance, member, staticType),
                 memberType(member.type)
             ) ]
         }
@@ -413,7 +393,7 @@ function createFactoryStaticsLiteral(
             return [ factory.createSetAccessorDeclaration(
                 undefined,
                 memberName(member.name),
-                factorySignatureParameters(tsInstance, member.parameters, staticType),
+                factorySignatureParameters(tsInstance, member, staticType),
                 undefined
             ) ]
         }

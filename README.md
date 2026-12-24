@@ -558,6 +558,13 @@ A few things the library does not support yet.
   method parameters. The library needs to know a mixin's public shape up front, where
   TypeScript would otherwise infer it.
 
+- **Avoid `typeof` on a destructured parameter in a mixin method's signature**, such as
+  `scale({ by = 1 }: Options): typeof by`. A mixin's type is an interface, which has method
+  signatures but no bodies, so defaults and renamings inside the pattern are dropped from it.
+  `tsc` may then report an error or infer a wider type (here `number | undefined`), while
+  `tsc --noEmit` and the editor accept the code. Write the type out: `number`. Destructuring
+  itself is fine.
+
 - **Mixin consumers and `@mixin`es must be named class declarations**, at the top level or
   nested in a function or block. Anonymous classes and class expressions are rejected — the
   library has nowhere stable to attach the helpers it generates. A nested class is a local: it

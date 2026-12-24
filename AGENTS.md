@@ -743,6 +743,18 @@ Violating any of these produces confusing tsserver errors or crashes.
       members and declaration output from the AST alone (`buildInterfaceMembers`), before any
       checker exists to infer member types from initializers or bodies — a mixin needs a
       stable AST-level public surface that can be copied into generated declarations.
+    - **Parameters copied into a body-less signature go through `bodylessSignatureParameters`**
+      (`signature-parameters.ts`; used by the generated interface, the declared statics literal
+      and the factory's return annotation). A pattern copied verbatim is illegal there: an
+      initializer inside it is TS2371, a renaming nothing in the signature refers to is TS2842.
+      Initializers are dropped, `{ a: x }` becomes `{ a }`, and what has no legal pattern form
+      becomes a plain `arg<N>`. Traps: a renaming named by a `typeof x` in the same signature
+      must STAY; a name introduced by the rewrite must not capture a `typeof` over an outer
+      declaration; a nested `{ o: { a } = {…} }` cannot just lose its default (it would
+      destructure `undefined`, TS2339) and becomes `{ o }`; the shorthand takes the KEY's range,
+      or an unknown-key error is reported twice in emit (`tsc` merges only identical
+      diagnostics). A default before a required parameter becomes `| undefined`, not `?`
+      (TS1016). Guard: `destructured-parameters.t.ts`.
     - **The ONE reserved static on a `@mixin` is `mix`** — a user `static mix` is rejected in
       `collectMixinClassDiagnostics` (TS990004 family, both planes). The check must skip
       position-less members (`member.pos >= 0`): the source-view path can RE-transform a class
